@@ -1,5 +1,7 @@
 # C++ Console Web & RSS Reader
 
+Use the .exe file if you don't want to compile. It was compiled on Windows 11. 
+
 A lightweight, offline-capable terminal browser and RSS/Atom feed reader built for Windows 11 Terminal.
 
 ## 1. Getting Started
