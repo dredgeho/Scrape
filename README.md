@@ -65,7 +65,5 @@ The reader stores all data in plain text files in the same folder as the executa
 | `page.html` | Temporary cache of the last downloaded page |
 | `article_#.txt` | Individual text files created when exporting (`e#`) a saved article |
 
-  page.html               : Temporary cache of the last downloaded page
-  article_#.txt           : Individual text files created when
-                            exporting (e#) a saved article
-========================================================================
+ 
+
