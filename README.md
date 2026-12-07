@@ -1,8 +1,8 @@
 Scrape
 
-=========================================
+
 C++ CONSOLE WEB & RSS READER - USER GUIDE
-=========================================
+
 A lightweight, offline-capable terminal browser and RSS/Atom feed reader
 built for Windows 11 Terminal.
 
