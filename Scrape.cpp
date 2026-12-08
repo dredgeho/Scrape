@@ -413,24 +413,70 @@ void printBannerBox(const std::string& bannerText) {
     std::cout << "  " << YELLOW << "+" << border << "+\n\n" << RESET;
 }
 
+// Helper to expand tabs and strip non-ASCII/control chars so column width matches byte length
+std::string normalizeCodeLine(const std::string& raw) {
+    std::string clean;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(raw[i]);
+        if (c == '\t') {
+            clean += "    "; // Expand tabs to 4 spaces so alignment stays exact
+        }
+        else if (c >= 32 && c < 127) {
+            clean.push_back(static_cast<char>(c));
+        }
+        else if ((c & 0xC0) != 0x80) {
+            clean.push_back(' '); // Replace multi-byte UTF-8 chars with 1 space to prevent misalignment
+        }
+    }
+    return clean;
+}
+
 void printCodeBox(const std::string& codeText) {
     if (codeText.empty()) return;
     int boxWidth = 90;
-    int textWidth = boxWidth - 4;
+    int textWidth = boxWidth - 4; // 86 visible characters inside the box
     std::string topBorder = "+--[ CODE ]" + std::string(boxWidth - 12, '-') + "+";
     std::string botBorder = "+" + std::string(boxWidth - 2, '-') + "+";
 
     std::cout << "  " << CYAN << topBorder << "\n" << RESET;
     std::istringstream iss(codeText);
     std::string rawLine;
+
     while (std::getline(iss, rawLine)) {
         if (!rawLine.empty() && rawLine.back() == '\r') rawLine.pop_back();
-        if (rawLine.length() > static_cast<size_t>(textWidth)) {
-            rawLine = rawLine.substr(0, textWidth - 3) + "...";
+
+        std::string cleanLine = normalizeCodeLine(rawLine);
+
+        // Skip blank / whitespace-only lines
+        if (cleanLine.find_first_not_of(' ') == std::string::npos) {
+            continue;
         }
-        int pad = textWidth - static_cast<int>(rawLine.length());
-        std::cout << "  " << CYAN << "|" << BG_CODE << " " << GREEN << rawLine
-            << std::string(std::max<int>(0, pad), ' ') << " " << RESET << CYAN << "|\n" << RESET;
+
+        // Word-wrap long lines to fit textWidth while keeping code formatting
+        size_t pos = 0;
+        while (pos < cleanLine.length()) {
+            size_t len = std::min<size_t>(textWidth, cleanLine.length() - pos);
+
+            // Try to break cleanly at a space if the line is longer than textWidth
+            if (pos + len < cleanLine.length()) {
+                size_t lastSpace = cleanLine.rfind(' ', pos + len);
+                if (lastSpace != std::string::npos && lastSpace > pos) {
+                    len = lastSpace - pos;
+                }
+            }
+
+            std::string chunk = cleanLine.substr(pos, len);
+            int pad = textWidth - static_cast<int>(chunk.length());
+
+            std::cout << "  " << CYAN << "|" << BG_CODE << " " << GREEN << chunk
+                << std::string(std::max<int>(0, pad), ' ') << " " << RESET << CYAN << "|\n" << RESET;
+
+            pos += len;
+            // Skip the space we broke on so the wrapped line doesn't start with an extra space
+            if (pos < cleanLine.length() && cleanLine[pos] == ' ') {
+                pos++;
+            }
+        }
     }
     std::cout << "  " << CYAN << botBorder << "\n\n" << RESET;
 }
@@ -486,11 +532,12 @@ std::string decodeHtmlEntities(std::string s) {
     s = std::regex_replace(s, std::regex("&amp;"), "&");
     s = std::regex_replace(s, std::regex("&lt;"), "<");
     s = std::regex_replace(s, std::regex("&gt;"), ">");
-    s = std::regex_replace(s, std::regex("&quot;"), "\"");
-    s = std::regex_replace(s, std::regex("&#39;|&apos;"), "'");
-    s = std::regex_replace(s, std::regex("&nbsp;"), " ");
+    s = std::regex_replace(s, std::regex("&quot;|&#34;|&#x22;", std::regex::icase), "\"");
+    s = std::regex_replace(s, std::regex("&#39;|&apos;|&#x27;", std::regex::icase), "'");
+    s = std::regex_replace(s, std::regex("&nbsp;|&#160;", std::regex::icase), " ");
     return s;
 }
+
 
 std::string stripHtmlTagsQuoteAware(const std::string& html) {
     std::string out;
