@@ -9,6 +9,11 @@
 #include <vector>
 #include <algorithm>
 #include <conio.h>
+#include <thread>
+#include <atomic>
+#include <mutex>
+#include <chrono>
+#include <set>
 
 #pragma comment(lib, "comdlg32.lib")
 
@@ -30,8 +35,29 @@ struct SavedArticle {
     std::string content;
 };
 
+struct FeedSubscription {
+    std::string category;
+    std::string title;
+    std::string url;
+};
+
+struct AggregatedFeedItem {
+    std::string feedName;
+    std::string title;
+    std::string link;
+    std::string desc;
+    bool isNew;
+};
+
 SHORT articleStartRow = 0;
 SHORT menuStartRow = 0;
+
+// Background RSS Auto-Update State (Optional toggle via [O])
+std::atomic<bool> g_autoUpdateEnabled(false);
+std::atomic<bool> g_stopFeedThread(false);
+std::atomic<int> g_newFeedItemsCount(0);
+std::mutex g_feedMutex;
+std::vector<AggregatedFeedItem> g_cachedDigestItems;
 
 // ANSI Color & Style Codes for Windows 11 Terminal
 const std::string RESET = "\033[0m";
@@ -199,20 +225,50 @@ bool searchInPage(const std::string& keyword, SHORT maxSearchRow) {
 }
 
 // --- Session Persistence ---
-void saveLastSessionUrl(const std::string& url) {
-    if (url.empty()) return;
+struct SessionState {
+    std::string lastUrl;
+    bool readerMode = false;
+    bool autoRss = false;
+};
+
+void saveSessionState(const std::string& url, bool readerMode, bool autoRss) {
     std::ofstream file("last_session.txt", std::ios::trunc);
-    if (file.is_open()) file << url << "\n";
+    if (file.is_open()) {
+        file << "URL=" << url << "\n"
+            << "READER_MODE=" << (readerMode ? "1" : "0") << "\n"
+            << "AUTO_RSS=" << (autoRss ? "1" : "0") << "\n";
+    }
 }
 
-std::string loadLastSessionUrl() {
+SessionState loadSessionState() {
+    SessionState state;
     std::ifstream file("last_session.txt");
-    std::string url;
-    if (std::getline(file, url)) {
-        url.erase(0, url.find_first_not_of(" \t\r\n"));
-        if (!url.empty()) url.erase(url.find_last_not_of(" \t\r\n") + 1);
+    std::string line;
+    bool firstLine = true;
+
+    while (std::getline(file, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        size_t first = line.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) continue;
+        size_t last = line.find_last_not_of(" \t\r\n");
+        line = line.substr(first, last - first + 1);
+
+        if (line.rfind("URL=", 0) == 0) {
+            state.lastUrl = line.substr(4);
+        }
+        else if (line.rfind("READER_MODE=", 0) == 0) {
+            state.readerMode = (line.substr(12) == "1");
+        }
+        else if (line.rfind("AUTO_RSS=", 0) == 0) {
+            state.autoRss = (line.substr(9) == "1");
+        }
+        else if (firstLine) {
+            // Backward compatibility with legacy single-URL last_session.txt
+            state.lastUrl = line;
+        }
+        firstLine = false;
     }
-    return url;
+    return state;
 }
 
 // --- Bookmarks with Categories & Custom Titles ---
@@ -332,6 +388,176 @@ void rewriteSavedArticles(const std::vector<SavedArticle>& articles, const std::
     }
 }
 
+// --- RSS Feed Subscriptions & Seen-Item Tracking ---
+std::string cleanUrlString(std::string u) {
+    // Strip any accidental leading pipe or whitespace
+    size_t lastPipe = u.rfind('|');
+    if (lastPipe != std::string::npos) {
+        u = u.substr(lastPipe + 1);
+    }
+    size_t first = u.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return "";
+    size_t last = u.find_last_not_of(" \t\r\n");
+    return u.substr(first, last - first + 1);
+}
+
+std::vector<FeedSubscription> loadFeedSubscriptions(const std::string& filename = "feeds.txt") {
+    std::vector<FeedSubscription> feeds;
+    std::ifstream file(filename);
+    std::string line;
+    while (std::getline(file, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        size_t p1 = line.find('|');
+        size_t p2 = (p1 != std::string::npos) ? line.find('|', p1 + 1) : std::string::npos;
+        if (p1 != std::string::npos && p2 != std::string::npos) {
+            feeds.push_back({ line.substr(0, p1), line.substr(p1 + 1, p2 - p1 - 1), cleanUrlString(line.substr(p2 + 1)) });
+        }
+        else if (p1 != std::string::npos) {
+            // Handle 2-part lines: Title|URL
+            feeds.push_back({ "General", line.substr(0, p1), cleanUrlString(line.substr(p1 + 1)) });
+        }
+        else {
+            std::string cleaned = cleanUrlString(line);
+            feeds.push_back({ "General", cleaned, cleaned });
+        }
+    }
+    return feeds;
+}
+
+void saveFeedSubscription(const std::string& category, const std::string& title, const std::string& url, const std::string& filename = "feeds.txt") {
+    std::string cleanedUrl = cleanUrlString(url);
+    if (cleanedUrl.empty()) return;
+
+    std::vector<FeedSubscription> existing = loadFeedSubscriptions(filename);
+    for (const auto& f : existing) {
+        if (f.url == cleanedUrl) return;
+    }
+    std::ofstream file(filename, std::ios::app);
+    if (file.is_open()) {
+        std::string cat = category.empty() ? "General" : category;
+        std::string ttl = title.empty() ? cleanedUrl : title;
+        file << cat << "|" << ttl << "|" << cleanedUrl << "\n";
+    }
+}
+
+void rewriteFeedSubscriptions(const std::vector<FeedSubscription>& feeds, const std::string& filename = "feeds.txt") {
+    std::ofstream file(filename, std::ios::trunc);
+    if (file.is_open()) {
+        for (const auto& f : feeds) {
+            file << f.category << "|" << f.title << "|" << f.url << "\n";
+        }
+    }
+}
+
+std::set<std::string> loadSeenFeedUrls(const std::string& filename = "seen_feeds.txt") {
+    std::set<std::string> seen;
+    std::ifstream file(filename);
+    std::string line;
+    while (std::getline(file, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty()) seen.insert(line);
+    }
+    return seen;
+}
+
+void markFeedUrlsAsSeen(const std::vector<std::string>& urls, const std::string& filename = "seen_feeds.txt") {
+    if (urls.empty()) return;
+    std::set<std::string> seen = loadSeenFeedUrls(filename);
+    std::ofstream file(filename, std::ios::app);
+    if (file.is_open()) {
+        for (const auto& u : urls) {
+            if (!u.empty() && seen.find(u) == seen.end()) {
+                file << u << "\n";
+                seen.insert(u);
+            }
+        }
+    }
+}
+
+// Fetch URL directly into memory string (thread-safe for background RSS polling)
+static size_t curlWriteToStringCallback(void* ptr, size_t size, size_t nmemb, void* userdata) {
+    if (!ptr || !userdata) return 0;
+    size_t total = size * nmemb;
+    static_cast<std::string*>(userdata)->append(static_cast<char*>(ptr), total);
+    return total;
+}
+
+static size_t curlWriteToFileCallback(void* ptr, size_t size, size_t nmemb, void* stream) {
+    if (!ptr || !stream) return 0;
+    return fwrite(ptr, size, nmemb, static_cast<FILE*>(stream));
+}
+
+bool fetchUrlToString(const std::string& rawUrl, std::string& outBody) {
+    std::string url = cleanUrlString(rawUrl);
+    if (url.empty()) return false;
+
+    auto attemptFetch = [](const std::string& targetUrl, std::string& body) -> bool {
+        body.clear();
+        CURL* curl = curl_easy_init();
+        if (!curl) return false;
+
+        curl_slist* headers = nullptr;
+        headers = curl_slist_append(headers, "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+        headers = curl_slist_append(headers, "Accept: application/rss+xml, application/atom+xml, application/xml, text/xml, */*");
+
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+        curl_easy_setopt(curl, CURLOPT_URL, targetUrl.c_str());
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &curlWriteToStringCallback);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
+        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
+
+        CURLcode res = curl_easy_perform(curl);
+        curl_slist_free_all(headers);
+        curl_easy_cleanup(curl);
+        return (res == CURLE_OK && !body.empty());
+        };
+
+    if (attemptFetch(url, outBody)) return true;
+    if (url.rfind("https://", 0) == 0) {
+        return attemptFetch("http://" + url.substr(8), outBody);
+    }
+    return false;
+}
+
+bool fetchAndParseHtml(const std::string& rawUrl, const std::string& filename) {
+    std::string url = cleanUrlString(rawUrl);
+    if (url.empty()) return false;
+
+    DeleteFileA(filename.c_str());
+    CURL* curl;
+    FILE* out_file = nullptr;
+    if (fopen_s(&out_file, filename.c_str(), "wb") != 0 || !out_file)
+        return false;
+
+    bool success = false;
+    curl = curl_easy_init();
+    if (curl) {
+        curl_slist* headers = nullptr;
+        headers = curl_slist_append(headers, "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+        headers = curl_slist_append(headers, "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+        curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &curlWriteToFileCallback);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, out_file);
+        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
+
+        CURLcode res = curl_easy_perform(curl);
+        if (res == CURLE_OK) {
+            success = true;
+        }
+        curl_slist_free_all(headers);
+        curl_easy_cleanup(curl);
+    }
+    fclose(out_file);
+    return success;
+}
+
 void printArticleWithDialog(const std::string& title, const std::string& url, const std::string& content) {
     std::string tempPath = "print_temp.txt";
     std::ofstream out(tempPath);
@@ -415,19 +641,18 @@ void printBannerBox(const std::string& bannerText) {
     std::cout << "  " << YELLOW << "+" << border << "+\n\n" << RESET;
 }
 
-// Helper to expand tabs and strip non-ASCII/control chars so column width matches byte length
 std::string normalizeCodeLine(const std::string& raw) {
     std::string clean;
     for (size_t i = 0; i < raw.size(); ++i) {
         unsigned char c = static_cast<unsigned char>(raw[i]);
         if (c == '\t') {
-            clean += "    "; // Expand tabs to 4 spaces so alignment stays exact
+            clean += "    ";
         }
         else if (c >= 32 && c < 127) {
             clean.push_back(static_cast<char>(c));
         }
         else if ((c & 0xC0) != 0x80) {
-            clean.push_back(' '); // Replace multi-byte UTF-8 chars with 1 space to prevent misalignment
+            clean.push_back(' ');
         }
     }
     return clean;
@@ -436,7 +661,7 @@ std::string normalizeCodeLine(const std::string& raw) {
 void printCodeBox(const std::string& codeText) {
     if (codeText.empty()) return;
     int boxWidth = 90;
-    int textWidth = boxWidth - 4; // 86 visible characters inside the box
+    int textWidth = boxWidth - 4;
     std::string topBorder = "+--[ CODE ]" + std::string(boxWidth - 12, '-') + "+";
     std::string botBorder = "+" + std::string(boxWidth - 2, '-') + "+";
 
@@ -448,18 +673,13 @@ void printCodeBox(const std::string& codeText) {
         if (!rawLine.empty() && rawLine.back() == '\r') rawLine.pop_back();
 
         std::string cleanLine = normalizeCodeLine(rawLine);
-
-        // Skip blank / whitespace-only lines
         if (cleanLine.find_first_not_of(' ') == std::string::npos) {
             continue;
         }
 
-        // Word-wrap long lines to fit textWidth while keeping code formatting
         size_t pos = 0;
         while (pos < cleanLine.length()) {
             size_t len = std::min<size_t>(textWidth, cleanLine.length() - pos);
-
-            // Try to break cleanly at a space if the line is longer than textWidth
             if (pos + len < cleanLine.length()) {
                 size_t lastSpace = cleanLine.rfind(' ', pos + len);
                 if (lastSpace != std::string::npos && lastSpace > pos) {
@@ -474,7 +694,6 @@ void printCodeBox(const std::string& codeText) {
                 << std::string(std::max<int>(0, pad), ' ') << " " << RESET << CYAN << "|\n" << RESET;
 
             pos += len;
-            // Skip the space we broke on so the wrapped line doesn't start with an extra space
             if (pos < cleanLine.length() && cleanLine[pos] == ' ') {
                 pos++;
             }
@@ -484,62 +703,79 @@ void printCodeBox(const std::string& codeText) {
 }
 
 void printBrowserHeader(const std::string& url, bool isSecure, bool readerMode = false) {
-    int innerWidth = std::max<int>(92, static_cast<int>(url.length()) + (readerMode ? 22 : 8));
+    std::string badge = readerMode ? "  [READER MODE]" : "";
+    int innerWidth = std::max<int>(92, static_cast<int>(url.length() + badge.length()) + 8);
     std::string border(innerWidth, '-');
     std::string icon = isSecure ? (GREEN + " \xF0\x9F\x94\x92 ") : (YELLOW + " \xF0\x9F\x94\x93 ");
-    std::string badge = readerMode ? (CYAN + " [READER MODE]") : "";
-    int visibleExtra = readerMode ? 14 : 0;
 
     std::cout << CYAN << "╭" << border << "╮\n" << RESET;
-    std::cout << CYAN << "│ " << RESET << BG_BAR << icon << WHITE << BOLD << url << RESET << BG_BAR << badge << RESET;
-    int padding = (innerWidth - 6) - static_cast<int>(url.length()) - visibleExtra;
+    std::cout << CYAN << "│ " << RESET << BG_BAR << icon << WHITE << BOLD << url
+        << GREEN << BOLD << badge << RESET;
+    int padding = (innerWidth - 6) - static_cast<int>(url.length() + badge.length());
     if (padding > 0) std::cout << BG_BAR << std::string(padding, ' ') << RESET;
     std::cout << CYAN << " │\n" << RESET;
     std::cout << CYAN << "╰" << border << "╯\n\n" << RESET;
 }
 
-bool fetchAndParseHtml(const std::string& url, const std::string& filename) {
-    DeleteFileA(filename.c_str());
-    CURL* curl;
-    FILE* out_file = nullptr;
-    if (fopen_s(&out_file, filename.c_str(), "wb") != 0 || !out_file)
-        return false;
-
-    bool success = false;
-    curl = curl_easy_init();
-    if (curl) {
-        struct curl_slist* headers = NULL;
-        headers = curl_slist_append(headers, "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
-
-        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-        curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, [](void* ptr, size_t size, size_t nmemb, void* stream) -> size_t {
-            return fwrite(ptr, size, nmemb, (FILE*)stream);
-            });
-        curl_easy_setopt(curl, CURLOPT_WRITEDATA, out_file);
-        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
-
-        CURLcode res = curl_easy_perform(curl);
-        if (res == CURLE_OK) {
-            success = true;
-        }
-        curl_slist_free_all(headers);
-        curl_easy_cleanup(curl);
-    }
-    fclose(out_file);
-    return success;
-}
-
 // --- Quote-Aware HTML Tag Stripper & Entity Decoder ---
-std::string decodeHtmlEntities(std::string s) {
-    s = std::regex_replace(s, std::regex("&amp;"), "&");
-    s = std::regex_replace(s, std::regex("&lt;"), "<");
-    s = std::regex_replace(s, std::regex("&gt;"), ">");
-    s = std::regex_replace(s, std::regex("&quot;|&#34;|&#x22;", std::regex::icase), "\"");
-    s = std::regex_replace(s, std::regex("&#39;|&apos;|&#x27;", std::regex::icase), "'");
-    s = std::regex_replace(s, std::regex("&nbsp;|&#160;", std::regex::icase), " ");
-    return s;
+std::string decodeHtmlEntities(const std::string& s) {
+    std::string decoded;
+    decoded.reserve(s.size());
+
+    auto matchCaseInsensitive = [&](size_t pos, const char* pat) -> size_t {
+        size_t len = strlen(pat);
+        if (pos + len > s.size()) return 0;
+        for (size_t k = 0; k < len; ++k) {
+            if (tolower(static_cast<unsigned char>(s[pos + k])) != pat[k]) return 0;
+        }
+        return len;
+        };
+
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '&') {
+            size_t len = 0;
+            if ((len = matchCaseInsensitive(i, "&amp;")) > 0) { decoded += '&'; i += len - 1; continue; }
+            if ((len = matchCaseInsensitive(i, "&lt;")) > 0) { decoded += '<'; i += len - 1; continue; }
+            if ((len = matchCaseInsensitive(i, "&gt;")) > 0) { decoded += '>'; i += len - 1; continue; }
+            if ((len = matchCaseInsensitive(i, "&quot;")) > 0 || (len = matchCaseInsensitive(i, "&ldquo;")) > 0 || (len = matchCaseInsensitive(i, "&rdquo;")) > 0) { decoded += '"'; i += len - 1; continue; }
+            if ((len = matchCaseInsensitive(i, "&apos;")) > 0 || (len = matchCaseInsensitive(i, "&lsquo;")) > 0 || (len = matchCaseInsensitive(i, "&rsquo;")) > 0) { decoded += '\''; i += len - 1; continue; }
+            if ((len = matchCaseInsensitive(i, "&nbsp;")) > 0) { decoded += ' '; i += len - 1; continue; }
+            if ((len = matchCaseInsensitive(i, "&mdash;")) > 0) { decoded += "--"; i += len - 1; continue; }
+            if ((len = matchCaseInsensitive(i, "&ndash;")) > 0) { decoded += '-'; i += len - 1; continue; }
+            if ((len = matchCaseInsensitive(i, "&hellip;")) > 0) { decoded += "..."; i += len - 1; continue; }
+            if ((len = matchCaseInsensitive(i, "&bull;")) > 0) { decoded += '*'; i += len - 1; continue; }
+
+            if (i + 3 < s.size() && s[i + 1] == '#') {
+                size_t semi = s.find(';', i + 2);
+                if (semi != std::string::npos && semi - i <= 10) {
+                    std::string numStr = s.substr(i + 2, semi - (i + 2));
+                    try {
+                        unsigned long code = 0;
+                        if (!numStr.empty() && (numStr[0] == 'x' || numStr[0] == 'X')) {
+                            code = std::stoul(numStr.substr(1), nullptr, 16);
+                        }
+                        else {
+                            code = std::stoul(numStr, nullptr, 10);
+                        }
+                        if (code == 38) { decoded += '&'; i = semi; continue; }
+                        if (code == 60) { decoded += '<'; i = semi; continue; }
+                        if (code == 62) { decoded += '>'; i = semi; continue; }
+                        if (code == 160) { decoded += ' '; i = semi; continue; }
+                        if (code >= 32 && code < 127) { decoded.push_back(static_cast<char>(code)); i = semi; continue; }
+                        if (code == 8216 || code == 8217) { decoded.push_back('\''); i = semi; continue; }
+                        if (code == 8220 || code == 8221) { decoded.push_back('"'); i = semi; continue; }
+                        if (code == 8211 || code == 8212) { decoded += "--"; i = semi; continue; }
+                        if (code == 8230) { decoded += "..."; i = semi; continue; }
+                        if (code == 8226) { decoded += '*'; i = semi; continue; }
+                        if (code > 127) { decoded.push_back(' '); i = semi; continue; }
+                    }
+                    catch (...) {}
+                }
+            }
+        }
+        decoded.push_back(s[i]);
+    }
+    return decoded;
 }
 
 std::string stripHtmlTagsQuoteAware(const std::string& html) {
@@ -582,79 +818,199 @@ bool isFrameworkJunkLine(const std::string& line) {
     return false;
 }
 
-// --- Reader Mode Noise Filter ---
-// Strips navigation, header, footer, aside, form/dialog noise, and focuses on <article>/<main> if substantial
+// Auto-discover RSS/Atom feed link from a regular webpage's <head>
+std::string discoverRssFeedUrl(const std::string& html, const std::string& baseUrl) {
+    std::regex altRegex("<link[^>]+type=[\"']application/(rss|atom)\\+xml[\"'][^>]*>", std::regex::icase);
+    std::smatch m;
+    if (std::regex_search(html, m, altRegex)) {
+        std::string tag = m[0].str();
+        std::smatch hrefMatch;
+        if (std::regex_search(tag, hrefMatch, std::regex("href=[\"']([^\"']+)[\"']", std::regex::icase))) {
+            std::string href = hrefMatch[1].str();
+            if (href.rfind("//", 0) == 0) return "https:" + href;
+            if (!href.empty() && href[0] == '/') return baseUrl + href;
+            if (href.find("://") == std::string::npos) return baseUrl + "/" + href;
+            return href;
+        }
+    }
+    return "";
+}
+
+// --- Reader Mode Noise Filter ([I]) ---
 std::string applyReaderModeFilter(std::string html) {
-    // Strip structural boilerplate & non-content containers (run twice to handle 1-level nesting cleanly)
-    std::regex noiseBlocks(
-        "<(nav|header|footer|aside|form|dialog|menu|iframe)[^>]*>[\\s\\S]*?</\\1>",
-        std::regex::icase
-    );
-    html = std::regex_replace(html, noiseBlocks, "");
-    html = std::regex_replace(html, noiseBlocks, "");
+    for (int pass = 0; pass < 2; ++pass) {
+        html = std::regex_replace(
+            html,
+            std::regex("<(nav|header|footer|aside|form|dialog|menu|iframe)\\b[^>]*>[\\s\\S]*?</\\1>", std::regex::icase),
+            ""
+        );
+    }
 
-    // Strip common cookie-consent / sidebar / promo / social-share divs by class or id
-    std::regex noiseContainers(
-        "<(div|section)[^>]*(class|id|role)=[\"'][^\"']*(cookie|consent|gdpr|sidebar|navbar|nav-bar|menu|footer|breadcrumb|share-buttons|social-links|newsletter|subscribe|promo|advert|related-posts|comments)[^\"']*[\"'][^>]*>[\\s\\S]*?</\\1>",
-        std::regex::icase
+    html = std::regex_replace(
+        html,
+        std::regex("<(div|section)\\b[^>]*(class|id|role)=[\"'][^\"']*(cookie|consent|gdpr|sidebar|navbar|nav-|menu|footer|breadcrumb|share-buttons|social-share|newsletter|subscribe|promo|advert|related-posts|comments)[^\"']*[\"'][^>]*>[\\s\\S]*?</\\1>", std::regex::icase),
+        ""
     );
-    html = std::regex_replace(html, noiseContainers, "");
 
-    // If a dedicated <article> or <main> block exists and has meaningful text, isolate it
-    std::smatch contentMatch;
-    if (std::regex_search(html, contentMatch, std::regex("<(article|main)\\b[^>]*>([\\s\\S]*?)</\\1>", std::regex::icase))) {
-        std::string extracted = contentMatch[2].str();
-        std::string textCheck = stripHtmlTagsQuoteAware(extracted);
+    std::smatch articleMatch;
+    if (std::regex_search(html, articleMatch, std::regex("<(article|main)\\b[^>]*>([\\s\\S]*?)</\\1>", std::regex::icase))) {
+        std::string candidate = articleMatch[0].str();
+        std::string textCheck = stripHtmlTagsQuoteAware(candidate);
         textCheck = std::regex_replace(textCheck, std::regex("\\s+"), " ");
         if (textCheck.length() > 250) {
-            return extracted;
+            return candidate;
         }
     }
 
     return html;
 }
 
+// Helper: fast, non-recursive XML/HTML tag extraction (avoids std::regex stack overflow on large RSS feeds)
+std::string extractTagContentFast(const std::string& src, const std::string& tagName, size_t startPos, size_t endPos, size_t* outNextPos = nullptr) {
+    if (startPos >= endPos || endPos > src.size()) return "";
+    std::string lowerSrc = src.substr(startPos, endPos - startPos);
+    for (auto& c : lowerSrc) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+
+    std::string openNeedle = "<" + tagName;
+    size_t openIdx = lowerSrc.find(openNeedle);
+    while (openIdx != std::string::npos) {
+        size_t afterName = openIdx + openNeedle.size();
+        if (afterName < lowerSrc.size() && (lowerSrc[afterName] == '>' || isspace(static_cast<unsigned char>(lowerSrc[afterName])))) {
+            break;
+        }
+        openIdx = lowerSrc.find(openNeedle, afterName);
+    }
+    if (openIdx == std::string::npos) return "";
+
+    size_t tagCloseBracket = lowerSrc.find('>', openIdx);
+    if (tagCloseBracket == std::string::npos) return "";
+
+    // Self-closing tag check
+    if (tagCloseBracket > openIdx && lowerSrc[tagCloseBracket - 1] == '/') {
+        if (outNextPos) *outNextPos = startPos + tagCloseBracket + 1;
+        return "";
+    }
+
+    size_t contentStart = tagCloseBracket + 1;
+    std::string closeNeedle = "</" + tagName + ">";
+    size_t closeIdx = lowerSrc.find(closeNeedle, contentStart);
+    if (closeIdx == std::string::npos) return "";
+
+    if (outNextPos) *outNextPos = startPos + closeIdx + closeNeedle.size();
+    return src.substr(startPos + contentStart, closeIdx - contentStart);
+}
+
+std::string stripCdataAndCleanText(std::string text) {
+    // Cap raw snippet length so huge <content:encoded> blocks never stall or over-allocate
+    if (text.size() > 8000) text.resize(8000);
+
+    size_t pos = 0;
+    while ((pos = text.find("<![CDATA[", pos)) != std::string::npos) {
+        text.erase(pos, 9);
+    }
+    pos = 0;
+    while ((pos = text.find("]]>", pos)) != std::string::npos) {
+        text.erase(pos, 3);
+    }
+    text = stripHtmlTagsQuoteAware(text);
+    std::string collapsed;
+    collapsed.reserve(text.size());
+    bool lastWasSpace = false;
+    for (size_t i = 0; i < text.size(); ++i) {
+        unsigned char uc = static_cast<unsigned char>(text[i]);
+        // Normalize UTF-8 smart punctuation sequences before ASCII filtering
+        if (uc == 0xE2 && i + 2 < text.size()) {
+            unsigned char b2 = static_cast<unsigned char>(text[i + 1]);
+            unsigned char b3 = static_cast<unsigned char>(text[i + 2]);
+            if (b2 == 0x80 && (b3 == 0x98 || b3 == 0x99)) { collapsed.push_back('\''); lastWasSpace = false; i += 2; continue; }
+            if (b2 == 0x80 && (b3 == 0x9C || b3 == 0x9D)) { collapsed.push_back('"'); lastWasSpace = false; i += 2; continue; }
+            if (b2 == 0x80 && (b3 == 0x93 || b3 == 0x94)) { collapsed += "--"; lastWasSpace = false; i += 2; continue; }
+            if (b2 == 0x80 && b3 == 0xA6) { collapsed += "..."; lastWasSpace = false; i += 2; continue; }
+            if (b2 == 0x80 && b3 == 0xA2) { collapsed.push_back('*'); lastWasSpace = false; i += 2; continue; }
+        }
+
+        if (uc <= 0x20 || uc == 0x7F) {
+            if (!lastWasSpace) {
+                collapsed.push_back(' ');
+                lastWasSpace = true;
+            }
+        }
+        else if (uc < 0x80) {
+            collapsed.push_back(static_cast<char>(uc));
+            lastWasSpace = false;
+        }
+    }
+    size_t first = collapsed.find_first_not_of(' ');
+    if (first == std::string::npos) return "";
+    size_t last = collapsed.find_last_not_of(' ');
+    return collapsed.substr(first, last - first + 1);
+}
+
+std::string extractAtomOrRssLink(const std::string& block) {
+    std::string lowerBlock = block;
+    for (auto& c : lowerBlock) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+
+    size_t linkPos = 0;
+    while ((linkPos = lowerBlock.find("<link", linkPos)) != std::string::npos) {
+        size_t after = linkPos + 5;
+        if (after < lowerBlock.size() && (lowerBlock[after] == '>' || isspace(static_cast<unsigned char>(lowerBlock[after])) || lowerBlock[after] == '/')) {
+            size_t gt = lowerBlock.find('>', linkPos);
+            if (gt == std::string::npos) break;
+            std::string openTag = block.substr(linkPos, gt - linkPos + 1);
+            std::string lowerOpenTag = lowerBlock.substr(linkPos, gt - linkPos + 1);
+
+            // Check for Atom href="..." attribute
+            size_t hrefPos = lowerOpenTag.find("href=");
+            if (hrefPos != std::string::npos && hrefPos + 6 < openTag.size()) {
+                char q = openTag[hrefPos + 5];
+                if (q == '"' || q == '\'') {
+                    size_t endQ = openTag.find(q, hrefPos + 6);
+                    if (endQ != std::string::npos) {
+                        std::string href = openTag.substr(hrefPos + 6, endQ - (hrefPos + 6));
+                        if (!href.empty()) return href;
+                    }
+                }
+            }
+
+            // Otherwise extract inner text <link>https://...</link>
+            size_t closeLink = lowerBlock.find("</link>", gt + 1);
+            if (closeLink != std::string::npos) {
+                std::string inner = stripCdataAndCleanText(block.substr(gt + 1, closeLink - (gt + 1)));
+                if (!inner.empty()) return inner;
+            }
+        }
+        linkPos = after;
+    }
+    return "";
+}
+
 // --- RSS / Atom Feed Parser ---
 void parseRssFeed(const std::string& rawXml, std::vector<LinkItem>& pageLinks, std::string& outTitle, std::string& outPlainContent) {
-    std::smatch titleMatch;
-    if (std::regex_search(rawXml, titleMatch, std::regex("<title[^>]*>([\\s\\S]*?)</title>", std::regex::icase))) {
-        outTitle = stripHtmlTagsQuoteAware(titleMatch[1].str());
-        outTitle = std::regex_replace(outTitle, std::regex("\\s+"), " ");
-    }
+    outTitle = stripCdataAndCleanText(extractTagContentFast(rawXml, "title", 0, rawXml.size()));
     if (outTitle.empty()) outTitle = "RSS / Atom Feed";
 
     articleStartRow = static_cast<SHORT>(recordedLines.size() - 1);
     std::cout << CYAN << BOLD << outTitle << RESET << "\n";
     std::cout << CYAN << std::string(std::min<size_t>(90, outTitle.length()), '=') << RESET << "\n\n";
 
-    std::regex itemRegex("<(item|entry)[^>]*>([\\s\\S]*?)</\\1>", std::regex::icase);
-    auto itemsBegin = std::sregex_iterator(rawXml.begin(), rawXml.end(), itemRegex);
-    auto itemsEnd = std::sregex_iterator();
+    std::string lowerXml = rawXml;
+    for (auto& c : lowerXml) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+    std::string itemTag = (lowerXml.find("<item") != std::string::npos) ? "item" : "entry";
 
     int count = 0;
-    for (auto it = itemsBegin; it != itemsEnd; ++it) {
-        std::string block = (*it)[2].str();
-        std::string itemTitle, itemLink, itemDesc;
+    size_t cursor = 0;
+    while (cursor < rawXml.size()) {
+        size_t nextPos = cursor;
+        std::string block = extractTagContentFast(rawXml, itemTag, cursor, rawXml.size(), &nextPos);
+        if (block.empty() || nextPos <= cursor) break;
+        cursor = nextPos;
 
-        std::smatch m;
-        if (std::regex_search(block, m, std::regex("<title[^>]*>([\\s\\S]*?)</title>", std::regex::icase))) {
-            itemTitle = stripHtmlTagsQuoteAware(m[1].str());
-            itemTitle = std::regex_replace(itemTitle, std::regex("<!\\[CDATA\\[|\\]\\]>"), "");
-            itemTitle = std::regex_replace(itemTitle, std::regex("\\s+"), " ");
-        }
-        if (std::regex_search(block, m, std::regex("<link[^>]*href=[\"']([^\"']+)[\"']", std::regex::icase))) {
-            itemLink = m[1].str();
-        }
-        else if (std::regex_search(block, m, std::regex("<link[^>]*>([\\s\\S]*?)</link>", std::regex::icase))) {
-            itemLink = stripHtmlTagsQuoteAware(m[1].str());
-            itemLink = std::regex_replace(itemLink, std::regex("\\s+"), "");
-        }
-        if (std::regex_search(block, m, std::regex("<(description|summary|content)[^>]*>([\\s\\S]*?)</\\1>", std::regex::icase))) {
-            itemDesc = m[2].str();
-            itemDesc = std::regex_replace(itemDesc, std::regex("<!\\[CDATA\\[|\\]\\]>"), "");
-            itemDesc = stripHtmlTagsQuoteAware(itemDesc);
-            itemDesc = std::regex_replace(itemDesc, std::regex("\\s+"), " ");
-        }
+        std::string itemTitle = stripCdataAndCleanText(extractTagContentFast(block, "title", 0, block.size()));
+        std::string itemLink = extractAtomOrRssLink(block);
+        std::string itemDesc = extractTagContentFast(block, "description", 0, block.size());
+        if (itemDesc.empty()) itemDesc = extractTagContentFast(block, "summary", 0, block.size());
+        if (itemDesc.empty()) itemDesc = extractTagContentFast(block, "content", 0, block.size());
+        itemDesc = stripCdataAndCleanText(itemDesc);
 
         if (!itemTitle.empty()) {
             count++;
@@ -672,6 +1028,123 @@ void parseRssFeed(const std::string& rawXml, std::vector<LinkItem>& pageLinks, s
             if (!itemLink.empty()) {
                 pageLinks.push_back({ itemTitle, itemLink });
             }
+        }
+    }
+}
+
+// --- Combined Feed Fetcher for Subscriptions ([D]) & Background Auto-Updater ---
+std::vector<AggregatedFeedItem> fetchAllSubscribedFeeds(const std::string& filterCategory = "") {
+    std::vector<FeedSubscription> subs = loadFeedSubscriptions();
+    std::set<std::string> seenUrls = loadSeenFeedUrls();
+    std::vector<AggregatedFeedItem> combined;
+
+    for (const auto& sub : subs) {
+        if (!filterCategory.empty() && sub.category != filterCategory) continue;
+
+        std::string xml;
+        if (!fetchUrlToString(sub.url, xml) || xml.empty()) continue;
+
+        std::string lowerXml = xml;
+        for (auto& c : lowerXml) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+        std::string itemTag = (lowerXml.find("<item") != std::string::npos) ? "item" : "entry";
+
+        int perFeedCount = 0;
+        size_t cursor = 0;
+        while (cursor < xml.size() && perFeedCount < 15) {
+            size_t nextPos = cursor;
+            std::string block = extractTagContentFast(xml, itemTag, cursor, xml.size(), &nextPos);
+            if (block.empty() || nextPos <= cursor) break;
+            cursor = nextPos;
+
+            std::string itemTitle = stripCdataAndCleanText(extractTagContentFast(block, "title", 0, block.size()));
+            std::string itemLink = extractAtomOrRssLink(block);
+            std::string itemDesc = extractTagContentFast(block, "description", 0, block.size());
+            if (itemDesc.empty()) itemDesc = extractTagContentFast(block, "summary", 0, block.size());
+            if (itemDesc.empty()) itemDesc = extractTagContentFast(block, "content", 0, block.size());
+            itemDesc = stripCdataAndCleanText(itemDesc);
+
+            if (!itemTitle.empty()) {
+                perFeedCount++;
+                bool isUnseen = !itemLink.empty() && (seenUrls.find(itemLink) == seenUrls.end());
+                combined.push_back({ sub.title, itemTitle, itemLink, itemDesc, isUnseen });
+            }
+        }
+    }
+    return combined;
+}
+
+void renderCombinedFeedDigest(
+    const std::vector<AggregatedFeedItem>& items,
+    const std::string& digestTitle,
+    std::vector<LinkItem>& pageLinks,
+    std::string& outTitle,
+    std::string& outPlainContent
+) {
+    outTitle = digestTitle;
+    articleStartRow = static_cast<SHORT>(recordedLines.size() - 1);
+    std::cout << CYAN << BOLD << outTitle << RESET << "\n";
+    std::cout << CYAN << std::string(std::min<size_t>(90, outTitle.length()), '=') << RESET << "\n\n";
+
+    if (items.empty()) {
+        std::cout << GRAY << "  No articles found in your subscribed feeds.\n\n" << RESET;
+        return;
+    }
+
+    std::vector<std::string> newlyDisplayedUrls;
+    int count = 0;
+    for (const auto& item : items) {
+        count++;
+        std::cout << "  " << YELLOW << BOLD << count << ". ";
+        if (item.isNew) {
+            std::cout << GREEN << BOLD << "[NEW] " << RESET;
+        }
+        std::cout << CYAN << "[" << item.feedName << "] " << WHITE << item.title << RESET << "\n";
+
+        outPlainContent += std::to_string(count) + ". [" + item.feedName + "] " + item.title + "\n";
+
+        if (!item.desc.empty()) {
+            std::string shortDesc = (item.desc.length() > 240) ? (item.desc.substr(0, 237) + "...") : item.desc;
+            printWrapped(shortDesc, 86, "     ", GRAY);
+            outPlainContent += "   " + shortDesc + "\n";
+        }
+        std::cout << "\n";
+        outPlainContent += "\n";
+
+        if (!item.link.empty()) {
+            pageLinks.push_back({ "[" + item.feedName + "] " + item.title, item.link });
+            newlyDisplayedUrls.push_back(item.link);
+        }
+    }
+
+    markFeedUrlsAsSeen(newlyDisplayedUrls);
+    g_newFeedItemsCount = 0;
+}
+
+// Background worker thread: only polls when g_autoUpdateEnabled is true
+void backgroundFeedPoller() {
+    int elapsedSeconds = 0;
+    const int pollIntervalSeconds = 600; // Check every 10 minutes when enabled
+
+    while (!g_stopFeedThread) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        if (!g_autoUpdateEnabled) {
+            elapsedSeconds = 0;
+            continue;
+        }
+
+        elapsedSeconds++;
+        if (elapsedSeconds >= pollIntervalSeconds) {
+            elapsedSeconds = 0;
+            std::vector<AggregatedFeedItem> latest = fetchAllSubscribedFeeds();
+            int newCount = 0;
+            for (const auto& item : latest) {
+                if (item.isNew) newCount++;
+            }
+            {
+                std::lock_guard<std::mutex> lock(g_feedMutex);
+                g_cachedDigestItems = latest;
+            }
+            g_newFeedItemsCount = newCount;
         }
     }
 }
@@ -858,9 +1331,16 @@ void renderNavigationMenu(
         << GREEN << "[M]" << WHITE << " Bookmark  "
         << GREEN << "[K]" << WHITE << " Bookmarks  "
         << GREEN << "[W]" << WHITE << " Print\n"
-        << "  " << GREEN << "[S]" << WHITE << " Save Articles  "
-        << GREEN << "[R]" << WHITE << " Read Articles  "
-        << GREEN << "[N]" << WHITE << " New URL   "
+        << "  " << GREEN << "[D]" << WHITE << " Feeds";
+    int pendingNew = g_newFeedItemsCount.load();
+    if (pendingNew > 0) {
+        std::cout << GREEN << BOLD << " (" << pendingNew << " NEW)" << RESET;
+    }
+    std::cout << "  " << CYAN << "[O]" << WHITE << " Auto-RSS: "
+        << (g_autoUpdateEnabled.load() ? (GREEN + "ON ") : (GRAY + "OFF")) << WHITE << "  "
+        << GREEN << "[S]" << WHITE << " Save   "
+        << GREEN << "[R]" << WHITE << " Saved   "
+        << GREEN << "[N]" << WHITE << " URL   "
         << YELLOW << "[X]" << WHITE << " Exit\n"
         << GRAY << "  (Up/Down/PgUp/PgDn to scroll)\n\n" << RESET;
 
@@ -874,14 +1354,23 @@ int main() {
 
     curl_global_init(CURL_GLOBAL_DEFAULT);
 
+    // Start background RSS polling thread (stays idle unless user toggles [O] ON)
+    std::thread feedWorker(backgroundFeedPoller);
+
     std::vector<std::string> history;
     int historyIndex = -1;
     bool isHistoryNav = false;
     bool isRerenderOnly = false;
-    bool readerMode = false;
+
+    // Restore persisted session URL and [I] / [O] toggle settings
+    SessionState initialSession = loadSessionState();
+    bool readerMode = initialSession.readerMode;
+    g_autoUpdateEnabled = initialSession.autoRss;
 
     std::string nextUrl = "";
     std::string currentActiveUrl = "";
+    std::string discoveredFeedOnPage = "";
+    bool currentPageIsFeed = false;
     bool isStartupMenu = true;
 
     while (true) {
@@ -890,6 +1379,8 @@ int main() {
         std::string currentPageContent = "";
         std::vector<LinkItem> pageLinks;
         bool isOfflineArticleView = false;
+        discoveredFeedOnPage = "";
+        currentPageIsFeed = false;
 
         lastSearchRow = -1;
         lastSearchCol = -1;
@@ -900,7 +1391,7 @@ int main() {
             system("cls");
             resetRecordedScreen();
 
-            std::string lastUrl = loadLastSessionUrl();
+            std::string lastUrl = loadSessionState().lastUrl;
             std::cout << CYAN << "+------------------------------------------------------------+\n"
                 << "| " << WHITE << BOLD << "C++ CONSOLE WEB & RSS READER" << CYAN << "                               |\n"
                 << "+------------------------------------------------------------+\n" << RESET;
@@ -979,7 +1470,7 @@ int main() {
                 isHistoryNav = false;
                 isRerenderOnly = false;
 
-                saveLastSessionUrl(inputUrl);
+                saveSessionState(inputUrl, readerMode, g_autoUpdateEnabled.load());
 
                 std::string baseUrl = inputUrl;
                 size_t first_slash = baseUrl.find("/", 8);
@@ -998,10 +1489,12 @@ int main() {
                     headContent.find("<rss") != std::string::npos ||
                     headContent.find("<feed") != std::string::npos);
 
+                currentPageIsFeed = isRssFeed;
                 if (isRssFeed) {
                     parseRssFeed(headContent, pageLinks, currentPageTitle, currentPageContent);
                 }
                 else {
+                    discoveredFeedOnPage = discoverRssFeedUrl(headContent, baseUrl);
                     parseHtmlPage(headContent, baseUrl, pageLinks, currentPageTitle, currentPageContent, readerMode);
                 }
             }
@@ -1014,12 +1507,29 @@ int main() {
 
         int linkPage = 0;
         bool expandAllLinks = false;
+        int lastShownNewBadge = g_newFeedItemsCount.load();
 
         while (true) {
             SHORT promptRow = static_cast<SHORT>(recordedLines.size() - 1);
             std::string choice = "";
 
             while (true) {
+                // Non-blocking poll so optional background Auto-RSS updates the badge smoothly
+                while (!_kbhit()) {
+                    if (g_autoUpdateEnabled.load() && g_newFeedItemsCount.load() != lastShownNewBadge && choice.empty()) {
+                        lastShownNewBadge = g_newFeedItemsCount.load();
+                        CONSOLE_SCREEN_BUFFER_INFO csbiKeep;
+                        SHORT savedTop = 0;
+                        if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbiKeep)) {
+                            savedTop = csbiKeep.srWindow.Top;
+                        }
+                        renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
+                        promptRow = static_cast<SHORT>(recordedLines.size() - 1);
+                        scrollToRow(savedTop);
+                    }
+                    Sleep(50);
+                }
+
                 int ch = _getch();
                 if (ch == 0 || ch == 224) {
                     int ext = _getch();
@@ -1055,6 +1565,7 @@ int main() {
                 }
                 else if (choice.empty() && (ch == 'i' || ch == 'I')) {
                     readerMode = !readerMode;
+                    saveSessionState(loadSessionState().lastUrl, readerMode, g_autoUpdateEnabled.load());
                     if (!currentActiveUrl.empty() && !isOfflineArticleView) {
                         nextUrl = currentActiveUrl;
                         isRerenderOnly = true;
@@ -1065,6 +1576,22 @@ int main() {
                         renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
                         promptRow = static_cast<SHORT>(recordedLines.size() - 1);
                     }
+                }
+                else if (choice.empty() && (ch == 'o' || ch == 'O')) {
+                    bool newState = !g_autoUpdateEnabled.load();
+                    g_autoUpdateEnabled = newState;
+                    saveSessionState(loadSessionState().lastUrl, readerMode, newState);
+                    renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
+                    promptRow = static_cast<SHORT>(recordedLines.size() - 1);
+                    scrollToRow(menuStartRow);
+                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(promptRow + 1) });
+                    if (newState) {
+                        std::cout << "  " << GREEN << "Auto-RSS background updates ENABLED (checks feeds every 10 min)." << RESET << std::flush;
+                    }
+                    else {
+                        std::cout << "  " << YELLOW << "Auto-RSS background updates DISABLED (manual refresh via [D])." << RESET << std::flush;
+                    }
+                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 18, promptRow });
                 }
                 else if (choice.empty() && ch == ',') {
                     if (!expandAllLinks && linkPage > 0) {
@@ -1107,7 +1634,7 @@ int main() {
                     }
                 }
                 else if (choice.empty() && (ch == 'z' || ch == 'Z')) {
-                    std::string lastUrl = loadLastSessionUrl();
+                    std::string lastUrl = loadSessionState().lastUrl;
                     if (!lastUrl.empty()) {
                         nextUrl = lastUrl;
                         choice = "resume";
@@ -1150,6 +1677,8 @@ int main() {
 
                 int confirm = _getch();
                 if (confirm == 'y' || confirm == 'Y') {
+                    g_stopFeedThread = true;
+                    if (feedWorker.joinable()) feedWorker.join();
                     curl_global_cleanup();
                     return 0;
                 }
@@ -1158,6 +1687,147 @@ int main() {
                 SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, promptRow });
                 std::cout << GREEN << "  Select option > " << RESET << std::string(20, ' ') << std::flush;
                 SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 18, promptRow });
+                continue;
+            }
+            else if (choice == "d" || choice == "D") {
+                while (true) {
+                    std::vector<FeedSubscription> subs = loadFeedSubscriptions();
+                    scrollToRow(menuStartRow);
+                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(promptRow + 1) });
+                    std::cout << "\033[J\n" << CYAN << "  === RSS FEED SUBSCRIPTIONS (" << subs.size() << ") ===\n" << RESET;
+
+                    if (currentPageIsFeed && !currentActiveUrl.empty()) {
+                        std::cout << "  " << GREEN << "[+] " << WHITE << "Subscribe to current feed (" << currentPageTitle << ")\n" << RESET;
+                    }
+                    else if (!discoveredFeedOnPage.empty()) {
+                        std::cout << "  " << GREEN << "[+] " << WHITE << "Subscribe to discovered site feed (" << discoveredFeedOnPage << ")\n" << RESET;
+                    }
+                    std::cout << "  " << GREEN << "[A] " << WHITE << "Add a new RSS/Atom feed URL\n" << RESET;
+
+                    if (!subs.empty()) {
+                        std::cout << "  " << YELLOW << "[0] " << BOLD << "Read Combined Feed Digest (Fetch Latest Now)\n" << RESET;
+                        for (size_t i = 0; i < subs.size(); ++i) {
+                            std::cout << "  " << CYAN << "[" << (i + 1) << "] " << YELLOW << "[" << subs[i].category << "] "
+                                << WHITE << subs[i].title << GRAY << " (" << subs[i].url << ")\n" << RESET;
+                        }
+                    }
+                    else {
+                        std::cout << GRAY << "  No feeds subscribed yet.\n" << RESET;
+                    }
+
+                    std::cout << "\n  " << GREEN << "Enter [0] for Combined Digest, # to open feed, [+] to subscribe, d# to unsubscribe, or Enter to close > " << RESET << std::flush;
+                    std::string feedCmd;
+                    std::getline(std::cin, feedCmd);
+                    if (feedCmd.empty()) break;
+
+                    if (feedCmd == "+") {
+                        std::string subUrl = currentPageIsFeed ? currentActiveUrl : discoveredFeedOnPage;
+                        if (!subUrl.empty()) {
+                            std::cout << "  " << CYAN << "Feed Name (Enter for '" << currentPageTitle << "'): " << RESET << std::flush;
+                            std::string fTitle;
+                            std::getline(std::cin, fTitle);
+                            if (fTitle.empty()) fTitle = currentPageTitle;
+
+                            std::cout << "  " << CYAN << "Category (Enter for 'General'): " << RESET << std::flush;
+                            std::string fCat;
+                            std::getline(std::cin, fCat);
+                            if (fCat.empty()) fCat = "General";
+
+                            saveFeedSubscription(fCat, fTitle, subUrl);
+                            std::cout << "  " << GREEN << "Subscribed to " << fTitle << "!\n" << RESET;
+                        }
+                        continue;
+                    }
+                    else if (feedCmd == "a" || feedCmd == "A") {
+                        std::cout << "  " << CYAN << "Enter RSS/Atom Feed URL: " << RESET << std::flush;
+                        std::string newFeedUrl;
+                        std::getline(std::cin, newFeedUrl);
+                        if (!newFeedUrl.empty()) {
+                            if (newFeedUrl.find("://") == std::string::npos) newFeedUrl = "https://" + newFeedUrl;
+                            std::cout << "  " << CYAN << "Feed Name: " << RESET << std::flush;
+                            std::string fTitle;
+                            std::getline(std::cin, fTitle);
+                            if (fTitle.empty()) fTitle = newFeedUrl;
+
+                            std::cout << "  " << CYAN << "Category (Enter for 'General'): " << RESET << std::flush;
+                            std::string fCat;
+                            std::getline(std::cin, fCat);
+                            if (fCat.empty()) fCat = "General";
+
+                            saveFeedSubscription(fCat, fTitle, newFeedUrl);
+                            std::cout << "  " << GREEN << "Subscribed to " << fTitle << "!\n" << RESET;
+                        }
+                        continue;
+                    }
+                    else if (feedCmd[0] == 'd' || feedCmd[0] == 'D') {
+                        try {
+                            int delIdx = std::stoi(feedCmd.substr(1));
+                            if (delIdx >= 1 && delIdx <= static_cast<int>(subs.size())) {
+                                std::cout << "  " << YELLOW << "Unsubscribe from '" << subs[delIdx - 1].title << "'? (y/n): " << RESET << std::flush;
+                                int c = _getch();
+                                if (c == 'y' || c == 'Y') {
+                                    subs.erase(subs.begin() + (delIdx - 1));
+                                    rewriteFeedSubscriptions(subs);
+                                }
+                            }
+                        }
+                        catch (...) {}
+                        continue;
+                    }
+                    else if (feedCmd == "0" && !subs.empty()) {
+                        SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(promptRow + 1) });
+                        std::cout << "\033[J\n  " << CYAN << "Fetching latest headlines from " << subs.size() << " subscribed feed(s)..." << RESET << std::flush;
+
+                        std::vector<AggregatedFeedItem> items;
+                        try {
+                            items = fetchAllSubscribedFeeds();
+                        }
+                        catch (...) {
+                            items.clear();
+                        }
+                        {
+                            std::lock_guard<std::mutex> lock(g_feedMutex);
+                            g_cachedDigestItems = items;
+                        }
+
+                        system("cls");
+                        resetRecordedScreen();
+
+                        inputUrl = "feeds://combined-digest";
+                        currentActiveUrl = "";
+                        currentPageTitle = "Subscribed Feeds Digest";
+                        currentPageContent = "";
+                        pageLinks.clear();
+                        isOfflineArticleView = true;
+
+                        printBrowserHeader("Subscribed RSS Feeds Digest (" + std::to_string(subs.size()) + " feeds)", true, false);
+                        renderCombinedFeedDigest(items, "Subscribed Feeds — Latest Headlines", pageLinks, currentPageTitle, currentPageContent);
+
+                        std::cout << "\n";
+                        menuStartRow = static_cast<SHORT>(recordedLines.size() - 1);
+                        linkPage = 0;
+                        expandAllLinks = false;
+                        renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
+                        scrollToRow(articleStartRow);
+                        goto skip_feed_menu_redraw;
+                    }
+                    else {
+                        try {
+                            int openIdx = std::stoi(feedCmd);
+                            if (openIdx >= 1 && openIdx <= static_cast<int>(subs.size())) {
+                                nextUrl = subs[openIdx - 1].url;
+                                break;
+                            }
+                        }
+                        catch (...) {}
+                    }
+                    break;
+                }
+
+                if (!nextUrl.empty()) break;
+                renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
+                scrollToRow(menuStartRow);
+            skip_feed_menu_redraw:;
                 continue;
             }
             else if (choice == "n" || choice == "N") {
