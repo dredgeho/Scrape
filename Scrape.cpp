@@ -136,6 +136,7 @@ void resetRecordedScreen() {
     recordedCol = 0;
     inAnsiSeq = false;
 }
+
 SHORT lastSearchRow = -1;
 SHORT lastSearchCol = -1;
 std::string lastMatchedOriginal = "";
@@ -330,6 +331,7 @@ void rewriteSavedArticles(const std::vector<SavedArticle>& articles, const std::
         }
     }
 }
+
 void printArticleWithDialog(const std::string& title, const std::string& url, const std::string& content) {
     std::string tempPath = "print_temp.txt";
     std::ofstream out(tempPath);
@@ -481,14 +483,16 @@ void printCodeBox(const std::string& codeText) {
     std::cout << "  " << CYAN << botBorder << "\n\n" << RESET;
 }
 
-void printBrowserHeader(const std::string& url, bool isSecure) {
-    int innerWidth = std::max<int>(92, static_cast<int>(url.length()) + 8);
+void printBrowserHeader(const std::string& url, bool isSecure, bool readerMode = false) {
+    int innerWidth = std::max<int>(92, static_cast<int>(url.length()) + (readerMode ? 22 : 8));
     std::string border(innerWidth, '-');
     std::string icon = isSecure ? (GREEN + " \xF0\x9F\x94\x92 ") : (YELLOW + " \xF0\x9F\x94\x93 ");
+    std::string badge = readerMode ? (CYAN + " [READER MODE]") : "";
+    int visibleExtra = readerMode ? 14 : 0;
 
     std::cout << CYAN << "╭" << border << "╮\n" << RESET;
-    std::cout << CYAN << "│ " << RESET << BG_BAR << icon << WHITE << BOLD << url << RESET;
-    int padding = (innerWidth - 6) - static_cast<int>(url.length());
+    std::cout << CYAN << "│ " << RESET << BG_BAR << icon << WHITE << BOLD << url << RESET << BG_BAR << badge << RESET;
+    int padding = (innerWidth - 6) - static_cast<int>(url.length()) - visibleExtra;
     if (padding > 0) std::cout << BG_BAR << std::string(padding, ' ') << RESET;
     std::cout << CYAN << " │\n" << RESET;
     std::cout << CYAN << "╰" << border << "╯\n\n" << RESET;
@@ -538,7 +542,6 @@ std::string decodeHtmlEntities(std::string s) {
     return s;
 }
 
-
 std::string stripHtmlTagsQuoteAware(const std::string& html) {
     std::string out;
     out.reserve(html.size());
@@ -578,6 +581,39 @@ bool isFrameworkJunkLine(const std::string& line) {
     if (line.find(":first-child]:") != std::string::npos) return true;
     return false;
 }
+
+// --- Reader Mode Noise Filter ---
+// Strips navigation, header, footer, aside, form/dialog noise, and focuses on <article>/<main> if substantial
+std::string applyReaderModeFilter(std::string html) {
+    // Strip structural boilerplate & non-content containers (run twice to handle 1-level nesting cleanly)
+    std::regex noiseBlocks(
+        "<(nav|header|footer|aside|form|dialog|menu|iframe)[^>]*>[\\s\\S]*?</\\1>",
+        std::regex::icase
+    );
+    html = std::regex_replace(html, noiseBlocks, "");
+    html = std::regex_replace(html, noiseBlocks, "");
+
+    // Strip common cookie-consent / sidebar / promo / social-share divs by class or id
+    std::regex noiseContainers(
+        "<(div|section)[^>]*(class|id|role)=[\"'][^\"']*(cookie|consent|gdpr|sidebar|navbar|nav-bar|menu|footer|breadcrumb|share-buttons|social-links|newsletter|subscribe|promo|advert|related-posts|comments)[^\"']*[\"'][^>]*>[\\s\\S]*?</\\1>",
+        std::regex::icase
+    );
+    html = std::regex_replace(html, noiseContainers, "");
+
+    // If a dedicated <article> or <main> block exists and has meaningful text, isolate it
+    std::smatch contentMatch;
+    if (std::regex_search(html, contentMatch, std::regex("<(article|main)\\b[^>]*>([\\s\\S]*?)</\\1>", std::regex::icase))) {
+        std::string extracted = contentMatch[2].str();
+        std::string textCheck = stripHtmlTagsQuoteAware(extracted);
+        textCheck = std::regex_replace(textCheck, std::regex("\\s+"), " ");
+        if (textCheck.length() > 250) {
+            return extracted;
+        }
+    }
+
+    return html;
+}
+
 // --- RSS / Atom Feed Parser ---
 void parseRssFeed(const std::string& rawXml, std::vector<LinkItem>& pageLinks, std::string& outTitle, std::string& outPlainContent) {
     std::smatch titleMatch;
@@ -641,7 +677,7 @@ void parseRssFeed(const std::string& rawXml, std::vector<LinkItem>& pageLinks, s
 }
 
 // --- HTML Web Page Parser ---
-void parseHtmlPage(std::string html, const std::string& baseUrl, std::vector<LinkItem>& pageLinks, std::string& outTitle, std::string& outPlainContent) {
+void parseHtmlPage(std::string html, const std::string& baseUrl, std::vector<LinkItem>& pageLinks, std::string& outTitle, std::string& outPlainContent, bool readerMode = false) {
     html = std::regex_replace(html, std::regex("<(script|style|noscript|template|svg)[^>]*>[\\s\\S]*?</\\1>", std::regex::icase), "");
 
     std::smatch titleMatch;
@@ -650,6 +686,11 @@ void parseHtmlPage(std::string html, const std::string& baseUrl, std::vector<Lin
         outTitle = std::regex_replace(outTitle, std::regex("\\s+"), " ");
     }
     if (outTitle.empty()) outTitle = "Web Page";
+
+    // Apply Reader Mode noise filtering before extracting links and article text
+    if (readerMode) {
+        html = applyReaderModeFilter(html);
+    }
 
     // Extract clickable links
     std::regex linkRegex("<a\\s+[^>]*href=[\"']([^\"'#]+)[\"'][^>]*>([\\s\\S]*?)</a>", std::regex::icase);
@@ -675,19 +716,25 @@ void parseHtmlPage(std::string html, const std::string& baseUrl, std::vector<Lin
         if (!dup) pageLinks.push_back({ text, href });
     }
 
-    // Extract top banner / announcement if present
-    std::smatch bannerMatch;
-    if (std::regex_search(html, bannerMatch, std::regex("<(div|section|aside)[^>]*(class|id|role)=[\"'][^\"']*(banner|announcement|alert|notice|callout)[^\"']*[\"'][^>]*>([\\s\\S]*?)</\\1>", std::regex::icase))) {
-        std::string bText = stripHtmlTagsQuoteAware(bannerMatch[4].str());
-        bText = std::regex_replace(bText, std::regex("\\s+"), " ");
-        if (bText.length() > 15 && bText.length() < 320 && !isFrameworkJunkLine(bText)) {
-            printBannerBox(bText);
+    // Extract top banner / announcement if present (skipped in Reader Mode)
+    if (!readerMode) {
+        std::smatch bannerMatch;
+        if (std::regex_search(html, bannerMatch, std::regex("<(div|section|aside)[^>]*(class|id|role)=[\"'][^\"']*(banner|announcement|alert|notice|callout)[^\"']*[\"'][^>]*>([\\s\\S]*?)</\\1>", std::regex::icase))) {
+            std::string bText = stripHtmlTagsQuoteAware(bannerMatch[4].str());
+            bText = std::regex_replace(bText, std::regex("\\s+"), " ");
+            if (bText.length() > 15 && bText.length() < 320 && !isFrameworkJunkLine(bText)) {
+                printBannerBox(bText);
+            }
         }
     }
 
     articleStartRow = static_cast<SHORT>(recordedLines.size() - 1);
-    std::cout << CYAN << BOLD << outTitle << RESET << "\n";
-    std::cout << CYAN << std::string(std::min<size_t>(90, outTitle.length()), '=') << RESET << "\n\n";
+    std::cout << CYAN << BOLD << outTitle << RESET;
+    if (readerMode) {
+        std::cout << "  " << GREEN << BOLD << "[READER MODE]" << RESET;
+    }
+    std::cout << "\n";
+    std::cout << CYAN << std::string(std::min<size_t>(90, outTitle.length() + (readerMode ? 15 : 0)), '=') << RESET << "\n\n";
 
     // Mark real article body start (<article>, <main>, or <h1>) so [A] skips nav menus
     std::string processedHtml = html;
@@ -748,7 +795,14 @@ void parseHtmlPage(std::string html, const std::string& baseUrl, std::vector<Lin
 }
 
 // --- Paginated Links & Navigation Menu Renderer ---
-void renderNavigationMenu(const std::vector<LinkItem>& pageLinks, int linkPage, bool expandAllLinks, const std::vector<std::string>& history) {
+void renderNavigationMenu(
+    const std::vector<LinkItem>& pageLinks,
+    int linkPage,
+    bool expandAllLinks,
+    const std::vector<std::string>& history,
+    int historyIndex,
+    bool readerMode
+) {
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
     SetConsoleCursorPosition(hOut, { 0, menuStartRow });
     std::cout << "\033[J";
@@ -788,23 +842,27 @@ void renderNavigationMenu(const std::vector<LinkItem>& pageLinks, int linkPage, 
     }
 
     std::cout << GRAY << "  ----------------------------------------------------------\n" << RESET;
-    if (history.size() > 1) {
-        std::cout << "  " << YELLOW << "[P]" << WHITE << " Previous: " << GRAY << history[history.size() - 2] << RESET << "\n";
+    if (historyIndex > 0 && historyIndex < static_cast<int>(history.size())) {
+        std::cout << "  " << YELLOW << "[P]" << WHITE << " Previous: " << GRAY << history[historyIndex - 1] << RESET << "\n";
+    }
+    if (historyIndex >= 0 && historyIndex + 1 < static_cast<int>(history.size())) {
+        std::cout << "  " << YELLOW << "[F]" << WHITE << " Forward:  " << GRAY << history[historyIndex + 1] << RESET << "\n";
     }
     std::cout << "  " << CYAN << "[A]" << WHITE << " Article   "
+        << CYAN << "[I]" << WHITE << " Reader: " << (readerMode ? (GREEN + "ON ") : (GRAY + "OFF")) << WHITE << "  "
         << CYAN << "[T]" << WHITE << " Top   "
         << CYAN << "[B]" << WHITE << " Bottom   "
-        << CYAN << "[L]" << WHITE << " Links   "
-        << CYAN << "[/word]" << WHITE << " Find   "
-        << CYAN << "[F3]" << WHITE << " Next\n"
-        << "  " << GREEN << "[M]" << WHITE << " Bookmark  "
+        << CYAN << "[L]" << WHITE << " Links\n"
+        << "  " << CYAN << "[/word]" << WHITE << " Find   "
+        << CYAN << "[F3]" << WHITE << " Next   "
+        << GREEN << "[M]" << WHITE << " Bookmark  "
         << GREEN << "[K]" << WHITE << " Bookmarks  "
-        << GREEN << "[S]" << WHITE << " Save Articles  "
-        << GREEN << "[R]" << WHITE << " Read Articles  "
         << GREEN << "[W]" << WHITE << " Print\n"
-        << "  " << GREEN << "[N]" << WHITE << " New URL   "
-        << YELLOW << "[X]" << WHITE << " Exit   "
-        << GRAY << "(Up/Down/PgUp/PgDn to scroll)\n\n" << RESET;
+        << "  " << GREEN << "[S]" << WHITE << " Save Articles  "
+        << GREEN << "[R]" << WHITE << " Read Articles  "
+        << GREEN << "[N]" << WHITE << " New URL   "
+        << YELLOW << "[X]" << WHITE << " Exit\n"
+        << GRAY << "  (Up/Down/PgUp/PgDn to scroll)\n\n" << RESET;
 
     std::cout << GREEN << "  Select option > " << RESET << std::flush;
 }
@@ -817,7 +875,13 @@ int main() {
     curl_global_init(CURL_GLOBAL_DEFAULT);
 
     std::vector<std::string> history;
+    int historyIndex = -1;
+    bool isHistoryNav = false;
+    bool isRerenderOnly = false;
+    bool readerMode = false;
+
     std::string nextUrl = "";
+    std::string currentActiveUrl = "";
     bool isStartupMenu = true;
 
     while (true) {
@@ -849,7 +913,7 @@ int main() {
 
             articleStartRow = 0;
             menuStartRow = static_cast<SHORT>(recordedLines.size() - 1);
-            renderNavigationMenu(pageLinks, 0, false, history);
+            renderNavigationMenu(pageLinks, 0, false, history, historyIndex, readerMode);
             scrollToRow(0);
             isStartupMenu = false;
         }
@@ -879,27 +943,42 @@ int main() {
             system("cls");
             resetRecordedScreen();
 
-            bool fetchOk = fetchAndParseHtml(inputUrl, "page.html");
-            bool isSecure = fetchOk && (inputUrl.find("https://") == 0);
-
-            if (!fetchOk && inputUrl.rfind("https://", 0) == 0) {
-                std::string httpFallback = "http://" + inputUrl.substr(8);
-                if (fetchAndParseHtml(httpFallback, "page.html")) {
-                    inputUrl = httpFallback;
-                    fetchOk = true;
-                    isSecure = false;
+            bool fetchOk = true;
+            if (!isRerenderOnly) {
+                fetchOk = fetchAndParseHtml(inputUrl, "page.html");
+                if (!fetchOk && inputUrl.rfind("https://", 0) == 0) {
+                    std::string httpFallback = "http://" + inputUrl.substr(8);
+                    if (fetchAndParseHtml(httpFallback, "page.html")) {
+                        inputUrl = httpFallback;
+                        fetchOk = true;
+                    }
                 }
             }
+            bool isSecure = fetchOk && (inputUrl.find("https://") == 0);
 
-            printBrowserHeader(inputUrl, isSecure);
+            printBrowserHeader(inputUrl, isSecure, readerMode);
             if (!fetchOk) {
                 std::cout << "  " << YELLOW << "Failed to load URL (connection or SSL verification error).\n\n" << RESET;
                 articleStartRow = 0;
+                isHistoryNav = false;
+                isRerenderOnly = false;
             }
             else {
-                if (history.empty() || history.back() != inputUrl) {
-                    history.push_back(inputUrl);
+                currentActiveUrl = inputUrl;
+
+                if (!isHistoryNav && !isRerenderOnly) {
+                    if (historyIndex < 0 || history[historyIndex] != inputUrl) {
+                        // Truncate any forward history branch when navigating to a new page
+                        if (historyIndex + 1 < static_cast<int>(history.size())) {
+                            history.erase(history.begin() + historyIndex + 1, history.end());
+                        }
+                        history.push_back(inputUrl);
+                        historyIndex = static_cast<int>(history.size()) - 1;
+                    }
                 }
+                isHistoryNav = false;
+                isRerenderOnly = false;
+
                 saveLastSessionUrl(inputUrl);
 
                 std::string baseUrl = inputUrl;
@@ -923,13 +1002,13 @@ int main() {
                     parseRssFeed(headContent, pageLinks, currentPageTitle, currentPageContent);
                 }
                 else {
-                    parseHtmlPage(headContent, baseUrl, pageLinks, currentPageTitle, currentPageContent);
+                    parseHtmlPage(headContent, baseUrl, pageLinks, currentPageTitle, currentPageContent, readerMode);
                 }
             }
 
             std::cout << "\n";
             menuStartRow = static_cast<SHORT>(recordedLines.size() - 1);
-            renderNavigationMenu(pageLinks, 0, false, history);
+            renderNavigationMenu(pageLinks, 0, false, history, historyIndex, readerMode);
             scrollToRow(articleStartRow);
         }
 
@@ -974,10 +1053,23 @@ int main() {
                         scrollToRow(std::max<SHORT>(0, promptRow - winHeight));
                     }
                 }
+                else if (choice.empty() && (ch == 'i' || ch == 'I')) {
+                    readerMode = !readerMode;
+                    if (!currentActiveUrl.empty() && !isOfflineArticleView) {
+                        nextUrl = currentActiveUrl;
+                        isRerenderOnly = true;
+                        choice = "toggle_reader";
+                        break;
+                    }
+                    else {
+                        renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
+                        promptRow = static_cast<SHORT>(recordedLines.size() - 1);
+                    }
+                }
                 else if (choice.empty() && ch == ',') {
                     if (!expandAllLinks && linkPage > 0) {
                         linkPage--;
-                        renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history);
+                        renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
                         promptRow = static_cast<SHORT>(recordedLines.size() - 1);
                         scrollToRow(menuStartRow);
                     }
@@ -989,7 +1081,7 @@ int main() {
                     int totalPages = (static_cast<int>(pageLinks.size()) + 49) / 50;
                     if (!expandAllLinks && linkPage + 1 < totalPages) {
                         linkPage++;
-                        renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history);
+                        renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
                         promptRow = static_cast<SHORT>(recordedLines.size() - 1);
                         scrollToRow(menuStartRow);
                     }
@@ -997,14 +1089,20 @@ int main() {
                 else if (choice.empty() && (ch == 'e' || ch == 'E')) {
                     if (!expandAllLinks && pageLinks.size() > 50) {
                         expandAllLinks = true;
-                        renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history);
+                        renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
                         promptRow = static_cast<SHORT>(recordedLines.size() - 1);
                         scrollToRow(menuStartRow);
                     }
                 }
                 else if (choice.empty() && (ch == 'p' || ch == 'P')) {
-                    if (history.size() > 1) {
+                    if (historyIndex > 0) {
                         choice = "back";
+                        break;
+                    }
+                }
+                else if (choice.empty() && (ch == 'f' || ch == 'F')) {
+                    if (historyIndex >= 0 && historyIndex + 1 < static_cast<int>(history.size())) {
+                        choice = "forward";
                         break;
                     }
                 }
@@ -1042,7 +1140,7 @@ int main() {
 
             if (choice.empty()) continue;
 
-            if (choice == "resume") {
+            if (choice == "resume" || choice == "toggle_reader") {
                 break;
             }
             else if (choice == "x" || choice == "X") {
@@ -1065,9 +1163,16 @@ int main() {
             else if (choice == "n" || choice == "N") {
                 break;
             }
-            else if (choice == "back" && history.size() > 1) {
-                history.pop_back();
-                nextUrl = history.back();
+            else if (choice == "back" && historyIndex > 0) {
+                historyIndex--;
+                nextUrl = history[historyIndex];
+                isHistoryNav = true;
+                break;
+            }
+            else if (choice == "forward" && historyIndex >= 0 && historyIndex + 1 < static_cast<int>(history.size())) {
+                historyIndex++;
+                nextUrl = history[historyIndex];
+                isHistoryNav = true;
                 break;
             }
             else if (choice[0] == '/' && choice.length() > 1) {
@@ -1191,7 +1296,7 @@ int main() {
                 }
 
                 if (!nextUrl.empty()) break;
-                renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history);
+                renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
                 scrollToRow(menuStartRow);
                 continue;
             }
@@ -1209,7 +1314,7 @@ int main() {
                 std::cout << GREEN << "  Select option > " << RESET << std::string(20, ' ') << std::flush;
                 SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 18, promptRow });
                 continue;
-                }
+            }
             else if (choice == "r" || choice == "R") {
                 while (true) {
                     std::vector<SavedArticle> articles = loadSavedArticles();
@@ -1335,7 +1440,7 @@ int main() {
                                 menuStartRow = static_cast<SHORT>(recordedLines.size() - 1);
                                 linkPage = 0;
                                 expandAllLinks = false;
-                                renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history);
+                                renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
                                 scrollToRow(articleStartRow);
                                 goto skip_menu_redraw;
                             }
@@ -1345,18 +1450,18 @@ int main() {
                     break;
                 }
 
-                renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history);
+                renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
                 scrollToRow(menuStartRow);
             skip_menu_redraw:;
                 continue;
             }
             else if ((choice == "w" || choice == "W") && !currentPageContent.empty()) {
-                        printArticleWithDialog(currentPageTitle, inputUrl, currentPageContent);
-                        SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, promptRow });
-                        std::cout << GREEN << "  Select option > " << RESET << std::string(20, ' ') << std::flush;
-                        SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 18, promptRow });
-                        continue;
-                        }
+                printArticleWithDialog(currentPageTitle, inputUrl, currentPageContent);
+                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, promptRow });
+                std::cout << GREEN << "  Select option > " << RESET << std::string(20, ' ') << std::flush;
+                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 18, promptRow });
+                continue;
+            }
             else {
                 try {
                     int idx = std::stoi(choice);
@@ -1390,7 +1495,7 @@ int main() {
                     SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(promptRow + 1) });
                     std::cout << YELLOW << "  Invalid input.                        " << RESET << std::flush;
                 }
-                }
+            }
         }
     }
 
