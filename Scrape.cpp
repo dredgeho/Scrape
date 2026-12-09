@@ -42,6 +42,7 @@ struct FeedSubscription {
 };
 
 struct AggregatedFeedItem {
+    std::string category;
     std::string feedName;
     std::string title;
     std::string link;
@@ -985,7 +986,7 @@ std::string extractAtomOrRssLink(const std::string& block) {
 }
 
 // --- RSS / Atom Feed Parser ---
-void parseRssFeed(const std::string& rawXml, std::vector<LinkItem>& pageLinks, std::string& outTitle, std::string& outPlainContent) {
+void parseRssFeed(const std::string& rawXml, std::vector<LinkItem>& pageLinks, std::string& outTitle, std::string& outPlainContent, bool trackSeen = false) {
     outTitle = stripCdataAndCleanText(extractTagContentFast(rawXml, "title", 0, rawXml.size()));
     if (outTitle.empty()) outTitle = "RSS / Atom Feed";
 
@@ -997,7 +998,16 @@ void parseRssFeed(const std::string& rawXml, std::vector<LinkItem>& pageLinks, s
     for (auto& c : lowerXml) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
     std::string itemTag = (lowerXml.find("<item") != std::string::npos) ? "item" : "entry";
 
-    int count = 0;
+    struct SingleFeedEntry {
+        std::string title;
+        std::string link;
+        std::string desc;
+        bool isNew;
+    };
+
+    std::set<std::string> seenUrls = trackSeen ? loadSeenFeedUrls() : std::set<std::string>();
+    std::vector<SingleFeedEntry> entries;
+
     size_t cursor = 0;
     while (cursor < rawXml.size()) {
         size_t nextPos = cursor;
@@ -1013,22 +1023,47 @@ void parseRssFeed(const std::string& rawXml, std::vector<LinkItem>& pageLinks, s
         itemDesc = stripCdataAndCleanText(itemDesc);
 
         if (!itemTitle.empty()) {
-            count++;
-            std::cout << "  " << YELLOW << BOLD << count << ". " << WHITE << itemTitle << RESET << "\n";
-            outPlainContent += std::to_string(count) + ". " + itemTitle + "\n";
+            bool isUnseen = trackSeen && !itemLink.empty() && (seenUrls.find(itemLink) == seenUrls.end());
+            entries.push_back({ itemTitle, itemLink, itemDesc, isUnseen });
+        }
+    }
 
-            if (!itemDesc.empty()) {
-                if (itemDesc.length() > 260) itemDesc = itemDesc.substr(0, 257) + "...";
-                printWrapped(itemDesc, 86, "     ", GRAY);
-                outPlainContent += "   " + itemDesc + "\n";
-            }
-            std::cout << "\n";
-            outPlainContent += "\n";
+    // Sort [NEW] items to the top while preserving original feed order within each group
+    if (trackSeen) {
+        std::stable_sort(entries.begin(), entries.end(), [](const SingleFeedEntry& a, const SingleFeedEntry& b) {
+            return a.isNew && !b.isNew;
+            });
+    }
 
-            if (!itemLink.empty()) {
-                pageLinks.push_back({ itemTitle, itemLink });
+    std::vector<std::string> newlyDisplayedUrls;
+    int count = 0;
+    for (const auto& entry : entries) {
+        count++;
+        std::cout << "  " << YELLOW << BOLD << count << ". ";
+        if (entry.isNew) {
+            std::cout << GREEN << BOLD << "[NEW] " << RESET;
+        }
+        std::cout << WHITE << entry.title << RESET << "\n";
+        outPlainContent += std::to_string(count) + ". " + (entry.isNew ? "[NEW] " : "") + entry.title + "\n";
+
+        if (!entry.desc.empty()) {
+            std::string shortDesc = (entry.desc.length() > 260) ? (entry.desc.substr(0, 257) + "...") : entry.desc;
+            printWrapped(shortDesc, 86, "     ", GRAY);
+            outPlainContent += "   " + shortDesc + "\n";
+        }
+        std::cout << "\n";
+        outPlainContent += "\n";
+
+        if (!entry.link.empty()) {
+            pageLinks.push_back({ entry.title, entry.link });
+            if (trackSeen) {
+                newlyDisplayedUrls.push_back(entry.link);
             }
         }
+    }
+
+    if (trackSeen && !newlyDisplayedUrls.empty()) {
+        markFeedUrlsAsSeen(newlyDisplayedUrls);
     }
 }
 
@@ -1039,7 +1074,8 @@ std::vector<AggregatedFeedItem> fetchAllSubscribedFeeds(const std::string& filte
     std::vector<AggregatedFeedItem> combined;
 
     for (const auto& sub : subs) {
-        if (!filterCategory.empty() && sub.category != filterCategory) continue;
+        std::string subCat = sub.category.empty() ? "General" : sub.category;
+        if (!filterCategory.empty() && subCat != filterCategory) continue;
 
         std::string xml;
         if (!fetchUrlToString(sub.url, xml) || xml.empty()) continue;
@@ -1066,10 +1102,28 @@ std::vector<AggregatedFeedItem> fetchAllSubscribedFeeds(const std::string& filte
             if (!itemTitle.empty()) {
                 perFeedCount++;
                 bool isUnseen = !itemLink.empty() && (seenUrls.find(itemLink) == seenUrls.end());
-                combined.push_back({ sub.title, itemTitle, itemLink, itemDesc, isUnseen });
+                combined.push_back({ subCat, sub.title, itemTitle, itemLink, itemDesc, isUnseen });
             }
         }
     }
+
+    // Group items by Category, and within each Category sort [NEW] items to the top
+    std::vector<std::string> categoryOrder;
+    for (const auto& item : combined) {
+        if (std::find(categoryOrder.begin(), categoryOrder.end(), item.category) == categoryOrder.end()) {
+            categoryOrder.push_back(item.category);
+        }
+    }
+
+    std::stable_sort(combined.begin(), combined.end(), [&](const AggregatedFeedItem& a, const AggregatedFeedItem& b) {
+        if (a.category != b.category) {
+            auto idxA = std::find(categoryOrder.begin(), categoryOrder.end(), a.category) - categoryOrder.begin();
+            auto idxB = std::find(categoryOrder.begin(), categoryOrder.end(), b.category) - categoryOrder.begin();
+            return idxA < idxB;
+        }
+        return a.isNew && !b.isNew;
+        });
+
     return combined;
 }
 
@@ -1091,8 +1145,15 @@ void renderCombinedFeedDigest(
     }
 
     std::vector<std::string> newlyDisplayedUrls;
+    std::string currentCatHeader = "";
     int count = 0;
     for (const auto& item : items) {
+        if (item.category != currentCatHeader) {
+            currentCatHeader = item.category;
+            std::cout << YELLOW << BOLD << "  === [" << currentCatHeader << "] ===" << RESET << "\n\n";
+            outPlainContent += "=== [" + currentCatHeader + "] ===\n\n";
+        }
+
         count++;
         std::cout << "  " << YELLOW << BOLD << count << ". ";
         if (item.isNew) {
@@ -1100,7 +1161,7 @@ void renderCombinedFeedDigest(
         }
         std::cout << CYAN << "[" << item.feedName << "] " << WHITE << item.title << RESET << "\n";
 
-        outPlainContent += std::to_string(count) + ". [" + item.feedName + "] " + item.title + "\n";
+        outPlainContent += std::to_string(count) + ". " + (item.isNew ? "[NEW] " : "") + "[" + item.feedName + "] " + item.title + "\n";
 
         if (!item.desc.empty()) {
             std::string shortDesc = (item.desc.length() > 240) ? (item.desc.substr(0, 237) + "...") : item.desc;
@@ -1371,6 +1432,7 @@ int main() {
     std::string currentActiveUrl = "";
     std::string discoveredFeedOnPage = "";
     bool currentPageIsFeed = false;
+    bool nextFeedIsSubscribed = false;
     bool isStartupMenu = true;
 
     while (true) {
@@ -1491,9 +1553,23 @@ int main() {
 
                 currentPageIsFeed = isRssFeed;
                 if (isRssFeed) {
-                    parseRssFeed(headContent, pageLinks, currentPageTitle, currentPageContent);
+                    // Check if current URL is in subscribed feeds so [NEW] tracking activates automatically
+                    bool isSubscribedFeed = nextFeedIsSubscribed;
+                    nextFeedIsSubscribed = false;
+                    if (!isSubscribedFeed) {
+                        std::vector<FeedSubscription> subs = loadFeedSubscriptions();
+                        std::string cleanCurr = cleanUrlString(inputUrl);
+                        for (const auto& s : subs) {
+                            if (s.url == cleanCurr) {
+                                isSubscribedFeed = true;
+                                break;
+                            }
+                        }
+                    }
+                    parseRssFeed(headContent, pageLinks, currentPageTitle, currentPageContent, isSubscribedFeed);
                 }
                 else {
+                    nextFeedIsSubscribed = false;
                     discoveredFeedOnPage = discoverRssFeedUrl(headContent, baseUrl);
                     parseHtmlPage(headContent, baseUrl, pageLinks, currentPageTitle, currentPageContent, readerMode);
                 }
@@ -1705,7 +1781,7 @@ int main() {
                     std::cout << "  " << GREEN << "[A] " << WHITE << "Add a new RSS/Atom feed URL\n" << RESET;
 
                     if (!subs.empty()) {
-                        std::cout << "  " << YELLOW << "[0] " << BOLD << "Read Combined Feed Digest (Fetch Latest Now)\n" << RESET;
+                        std::cout << "  " << YELLOW << "[0] " << BOLD << "Read Combined Feed Digest (All Categories)\n" << RESET;
                         for (size_t i = 0; i < subs.size(); ++i) {
                             std::cout << "  " << CYAN << "[" << (i + 1) << "] " << YELLOW << "[" << subs[i].category << "] "
                                 << WHITE << subs[i].title << GRAY << " (" << subs[i].url << ")\n" << RESET;
@@ -1715,60 +1791,62 @@ int main() {
                         std::cout << GRAY << "  No feeds subscribed yet.\n" << RESET;
                     }
 
-                    std::cout << "\n  " << GREEN << "Enter [0] for Combined Digest, # to open feed, [+] to subscribe, d# to unsubscribe, or Enter to close > " << RESET << std::flush;
+                    std::cout << "\n  " << GREEN << "[0] All Digest, [C] Digest by Category, # Open Feed, [+] Subscribe, d# Unsubscribe, [R] Mark All Read, or Enter > " << RESET << std::flush;
                     std::string feedCmd;
                     std::getline(std::cin, feedCmd);
                     if (feedCmd.empty()) break;
-
-                    if (feedCmd == "+") {
-                        std::string subUrl = currentPageIsFeed ? currentActiveUrl : discoveredFeedOnPage;
-                        if (!subUrl.empty()) {
-                            std::cout << "  " << CYAN << "Feed Name (Enter for '" << currentPageTitle << "'): " << RESET << std::flush;
-                            std::string fTitle;
-                            std::getline(std::cin, fTitle);
-                            if (fTitle.empty()) fTitle = currentPageTitle;
-
-                            std::cout << "  " << CYAN << "Category (Enter for 'General'): " << RESET << std::flush;
-                            std::string fCat;
-                            std::getline(std::cin, fCat);
-                            if (fCat.empty()) fCat = "General";
-
-                            saveFeedSubscription(fCat, fTitle, subUrl);
-                            std::cout << "  " << GREEN << "Subscribed to " << fTitle << "!\n" << RESET;
+                    else if (feedCmd == "r" || feedCmd == "R") {
+                        std::cout << "  " << CYAN << "Marking all current feed items as read..." << RESET << std::flush;
+                        std::vector<AggregatedFeedItem> allItems = fetchAllSubscribedFeeds();
+                        std::vector<std::string> urlsToMark;
+                        for (const auto& it : allItems) {
+                            if (!it.link.empty()) urlsToMark.push_back(it.link);
                         }
+                        markFeedUrlsAsSeen(urlsToMark);
+                        g_newFeedItemsCount = 0;
+                        std::cout << " " << GREEN << "Done!\n" << RESET;
                         continue;
                     }
-                    else if (feedCmd == "a" || feedCmd == "A") {
-                        std::cout << "  " << CYAN << "Enter RSS/Atom Feed URL: " << RESET << std::flush;
-                        std::string newFeedUrl;
-                        std::getline(std::cin, newFeedUrl);
-                        if (!newFeedUrl.empty()) {
-                            if (newFeedUrl.find("://") == std::string::npos) newFeedUrl = "https://" + newFeedUrl;
-                            std::cout << "  " << CYAN << "Feed Name: " << RESET << std::flush;
-                            std::string fTitle;
-                            std::getline(std::cin, fTitle);
-                            if (fTitle.empty()) fTitle = newFeedUrl;
-
-                            std::cout << "  " << CYAN << "Category (Enter for 'General'): " << RESET << std::flush;
-                            std::string fCat;
-                            std::getline(std::cin, fCat);
-                            if (fCat.empty()) fCat = "General";
-
-                            saveFeedSubscription(fCat, fTitle, newFeedUrl);
-                            std::cout << "  " << GREEN << "Subscribed to " << fTitle << "!\n" << RESET;
+                    else if ((feedCmd == "c" || feedCmd == "C") && !subs.empty()) {
+                        std::vector<std::string> cats;
+                        for (const auto& s : subs) {
+                            std::string c = s.category.empty() ? "General" : s.category;
+                            if (std::find(cats.begin(), cats.end(), c) == cats.end()) cats.push_back(c);
                         }
-                        continue;
-                    }
-                    else if (feedCmd[0] == 'd' || feedCmd[0] == 'D') {
+                        std::cout << "\n  " << CYAN << "Feed Categories:\n" << RESET;
+                        for (size_t i = 0; i < cats.size(); ++i) {
+                            std::cout << "  " << CYAN << "[" << (i + 1) << "] " << YELLOW << cats[i] << "\n" << RESET;
+                        }
+                        std::cout << "  " << GREEN << "Select category # > " << RESET << std::flush;
+                        std::string catPick;
+                        std::getline(std::cin, catPick);
                         try {
-                            int delIdx = std::stoi(feedCmd.substr(1));
-                            if (delIdx >= 1 && delIdx <= static_cast<int>(subs.size())) {
-                                std::cout << "  " << YELLOW << "Unsubscribe from '" << subs[delIdx - 1].title << "'? (y/n): " << RESET << std::flush;
-                                int c = _getch();
-                                if (c == 'y' || c == 'Y') {
-                                    subs.erase(subs.begin() + (delIdx - 1));
-                                    rewriteFeedSubscriptions(subs);
-                                }
+                            int cIdx = std::stoi(catPick);
+                            if (cIdx >= 1 && cIdx <= static_cast<int>(cats.size())) {
+                                std::string chosenCat = cats[cIdx - 1];
+                                std::cout << "\n  " << CYAN << "Fetching latest headlines for [" << chosenCat << "]..." << RESET << std::flush;
+                                std::vector<AggregatedFeedItem> items = fetchAllSubscribedFeeds(chosenCat);
+
+                                system("cls");
+                                resetRecordedScreen();
+
+                                inputUrl = "feeds://category/" + chosenCat;
+                                currentActiveUrl = "";
+                                currentPageTitle = "Feeds: " + chosenCat;
+                                currentPageContent = "";
+                                pageLinks.clear();
+                                isOfflineArticleView = true;
+
+                                printBrowserHeader("Subscribed RSS Feeds — Category: " + chosenCat, true, false);
+                                renderCombinedFeedDigest(items, "Category Digest: " + chosenCat, pageLinks, currentPageTitle, currentPageContent);
+
+                                std::cout << "\n";
+                                menuStartRow = static_cast<SHORT>(recordedLines.size() - 1);
+                                linkPage = 0;
+                                expandAllLinks = false;
+                                renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
+                                scrollToRow(articleStartRow);
+                                goto skip_feed_menu_redraw;
                             }
                         }
                         catch (...) {}
@@ -1816,6 +1894,7 @@ int main() {
                             int openIdx = std::stoi(feedCmd);
                             if (openIdx >= 1 && openIdx <= static_cast<int>(subs.size())) {
                                 nextUrl = subs[openIdx - 1].url;
+                                nextFeedIsSubscribed = true;
                                 break;
                             }
                         }
