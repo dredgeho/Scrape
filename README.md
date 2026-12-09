@@ -2,7 +2,7 @@
 
 
 
-Use the .exe file if you don't want to compile. It was compiled on Windows 11. 
+Use the .exe file if you don't want to compile. It was compiled on Windows 11 x64. 
 
 
 
