@@ -57,7 +57,7 @@ When you launch the app, you will see the **Main Menu**:
 ## 6. Color Themes
 
 - **`[C]` Change Color Theme — Select from a list of color themes. State is saved to `last_session.txt` and restored when program is launched.
-- **`[G]' Change Background Color — Pressing G will cycle through background colors.  State is also saved and restored when program is launched.
+- **`[G]`Change Background Color — Pressing G will cycle through background colors.  State is also saved and restored when program is launched.
 
 ## Subscriptions
 <img width="974" height="502" alt="scrape_subscriptions" src="https://github.com/user-attachments/assets/3352786d-679f-4bd3-98c2-ef13343f9c09" />
