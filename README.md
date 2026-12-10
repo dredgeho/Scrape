@@ -53,4 +53,9 @@ When you launch the app, you will see the **Main Menu**:
 - **`[O]` Auto-RSS** — Toggle background RSS feed polling (`ON`/`OFF`, saved in `last_session.txt`, checking every 10 minutes), showing a live `NEW` item count badge on `[D]` when updates are found.
 - **`[W]` Print** — Print the current article or saved content via the Windows print dialog.
 - **`[X]` Exit** — Prompt with single-key `Y`/`N` confirmation to quit the application.
-```[cite: 12]
+<img width="974" height="502" alt="scrape_subscriptions" src="https://github.com/user-attachments/assets/3352786d-679f-4bd3-98c2-ef13343f9c09" />
+<img width="974" height="506" alt="scrape_category_digest" src="https://github.com/user-attachments/assets/03d65b41-6275-46ea-840b-a36da372cd0d" />
+<img width="970" height="510" alt="scrape_bookmarks" src="https://github.com/user-attachments/assets/553cd93d-8a87-4098-927b-02b4817459d1" />
+<img width="973" height="505" alt="scrape_article_numbered_list" src="https://github.com/user-attachments/assets/96008dbf-d288-41c8-b563-f645e17c44fc" />
+<img width="973" height="504" alt="scrape_article_list" src="https://github.com/user-attachments/assets/96c5d919-492f-4bf8-93df-759a1d727d61" />
+
