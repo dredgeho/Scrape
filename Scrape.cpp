@@ -14,6 +14,7 @@
 #include <mutex>
 #include <chrono>
 #include <set>
+#include <initializer_list>
 
 #pragma comment(lib, "comdlg32.lib")
 
@@ -33,6 +34,7 @@ struct SavedArticle {
     std::string title;
     std::string url;
     std::string content;
+    bool isRead = false;
 };
 
 struct FeedSubscription {
@@ -52,6 +54,8 @@ struct AggregatedFeedItem {
 
 SHORT articleStartRow = 0;
 SHORT menuStartRow = 0;
+SHORT g_promptRow = 0;
+bool g_menuRenderedForCurrentView = false;
 
 // Background RSS Auto-Update State (Optional toggle via [O])
 std::atomic<bool> g_autoUpdateEnabled(false);
@@ -75,6 +79,20 @@ const std::string GRAY = "\033[38;2;130;137;151m";
 const std::string BG_BAR = "\033[48;2;40;44;52m";
 const std::string BG_CODE = "\033[48;2;30;33;39m";
 
+std::string cleanUrlString(std::string u) {
+    size_t lastPipe = u.rfind('|');
+    if (lastPipe != std::string::npos) {
+        u = u.substr(lastPipe + 1);
+    }
+    size_t first = u.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return "";
+    size_t last = u.find_last_not_of(" \t\r\n");
+    return u.substr(first, last - first + 1);
+}
+
+bool isVirtualDigestUrl(const std::string& url) {
+    return (url == "feeds://combined-digest") || (url.rfind("feeds://category/", 0) == 0);
+}
 
 void initConsoleMode() {
     SetConsoleOutputCP(CP_UTF8);
@@ -123,8 +141,12 @@ struct CoutRecorder : std::streambuf {
     int width = 120;
 
     CoutRecorder(std::streambuf* o) : orig(o) {
+        syncWidth();
+    }
+
+    void syncWidth() {
         CONSOLE_SCREEN_BUFFER_INFO csbi;
-        if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbi)) {
+        if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbi) && csbi.dwSize.X > 0) {
             width = csbi.dwSize.X;
         }
     }
@@ -144,7 +166,13 @@ struct CoutRecorder : std::streambuf {
                 recordedLines.push_back("");
                 recordedCol = 0;
             }
-            else if (uc != '\r') {
+            else if (uc == '\r') {
+                recordedCol = 0;
+                if (!recordedLines.empty()) {
+                    recordedLines.back().clear();
+                }
+            }
+            else {
                 if ((uc & 0xC0) != 0x80) {
                     if (recordedCol >= width) {
                         recordedLines.push_back("");
@@ -159,10 +187,14 @@ struct CoutRecorder : std::streambuf {
     }
 };
 
+CoutRecorder* g_recorderPtr = nullptr;
+
 void resetRecordedScreen() {
+    if (g_recorderPtr) g_recorderPtr->syncWidth();
     recordedLines.assign(1, "");
     recordedCol = 0;
     inAnsiSeq = false;
+    g_menuRenderedForCurrentView = false;
 }
 
 SHORT lastSearchRow = -1;
@@ -265,7 +297,6 @@ SessionState loadSessionState() {
             state.autoRss = (line.substr(9) == "1");
         }
         else if (firstLine) {
-            // Backward compatibility with legacy single-URL last_session.txt
             state.lastUrl = line;
         }
         firstLine = false;
@@ -279,29 +310,33 @@ std::vector<BookmarkItem> loadBookmarks(const std::string& filename = "bookmarks
     std::ifstream file(filename);
     std::string line;
     while (std::getline(file, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty()) continue;
         size_t p1 = line.find('|');
         size_t p2 = (p1 != std::string::npos) ? line.find('|', p1 + 1) : std::string::npos;
         if (p1 != std::string::npos && p2 != std::string::npos) {
-            bookmarks.push_back({ line.substr(0, p1), line.substr(p1 + 1, p2 - p1 - 1), line.substr(p2 + 1) });
+            bookmarks.push_back({ line.substr(0, p1), line.substr(p1 + 1, p2 - p1 - 1), cleanUrlString(line.substr(p2 + 1)) });
         }
         else {
-            bookmarks.push_back({ "General", line, line });
+            std::string cleaned = cleanUrlString(line);
+            bookmarks.push_back({ "General", cleaned, cleaned });
         }
     }
     return bookmarks;
 }
 
 void saveBookmark(const std::string& category, const std::string& title, const std::string& url, const std::string& filename = "bookmarks.txt") {
+    std::string cleanedUrl = cleanUrlString(url);
+    if (cleanedUrl.empty()) return;
     std::vector<BookmarkItem> existing = loadBookmarks(filename);
     for (const auto& b : existing) {
-        if (b.url == url) return;
+        if (b.url == cleanedUrl) return;
     }
     std::ofstream file(filename, std::ios::app);
     if (file.is_open()) {
         std::string cat = category.empty() ? "General" : category;
-        std::string ttl = title.empty() ? url : title;
-        file << cat << "|" << ttl << "|" << url << "\n";
+        std::string ttl = title.empty() ? cleanedUrl : title;
+        file << cat << "|" << ttl << "|" << cleanedUrl << "\n";
     }
 }
 
@@ -309,7 +344,7 @@ void rewriteBookmarks(const std::vector<BookmarkItem>& bookmarks, const std::str
     std::ofstream file(filename, std::ios::trunc);
     if (file.is_open()) {
         for (const auto& b : bookmarks) {
-            file << b.category << "|" << b.title << "|" << b.url << "\n";
+            file << b.category << "|" << b.title << "|" << cleanUrlString(b.url) << "\n";
         }
     }
 }
@@ -337,6 +372,7 @@ std::vector<SavedArticle> loadSavedArticles(const std::string& filename = "saved
             inContent = false;
             current = SavedArticle();
             current.category = "General";
+            current.isRead = false;
         }
         else if (line == "===CONTENT_START===" && inArticle) {
             inContent = true;
@@ -351,6 +387,7 @@ std::vector<SavedArticle> loadSavedArticles(const std::string& filename = "saved
                 if (line.rfind("CATEGORY: ", 0) == 0) current.category = line.substr(10);
                 else if (line.rfind("TITLE: ", 0) == 0) current.title = line.substr(7);
                 else if (line.rfind("URL: ", 0) == 0) current.url = line.substr(5);
+                else if (line.rfind("READ: ", 0) == 0) current.isRead = (line.substr(6) == "1");
             }
             else {
                 current.content += line + "\n";
@@ -368,6 +405,7 @@ void saveArticleToFile(const std::string& category, const std::string& title, co
             << "CATEGORY: " << cat << "\n"
             << "TITLE: " << (title.empty() ? "Untitled Article" : title) << "\n"
             << "URL: " << url << "\n"
+            << "READ: 0\n"
             << "===CONTENT_START===\n"
             << content << "\n"
             << "===ARTICLE_END===\n";
@@ -382,6 +420,7 @@ void rewriteSavedArticles(const std::vector<SavedArticle>& articles, const std::
                 << "CATEGORY: " << (a.category.empty() ? "General" : a.category) << "\n"
                 << "TITLE: " << a.title << "\n"
                 << "URL: " << a.url << "\n"
+                << "READ: " << (a.isRead ? "1" : "0") << "\n"
                 << "===CONTENT_START===\n"
                 << a.content
                 << (a.content.empty() || a.content.back() != '\n' ? "\n" : "")
@@ -481,18 +520,7 @@ bool promptAndConfirmCategory(const std::vector<std::string>& existingCategories
     }
 }
 
-// --- RSS Feed Subscriptions & Seen-Item Tracking ---
-std::string cleanUrlString(std::string u) {
-    size_t lastPipe = u.rfind('|');
-    if (lastPipe != std::string::npos) {
-        u = u.substr(lastPipe + 1);
-    }
-    size_t first = u.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) return "";
-    size_t last = u.find_last_not_of(" \t\r\n");
-    return u.substr(first, last - first + 1);
-}
-
+// --- RSS Feed Subscriptions & Read-Item Tracking ---
 std::vector<FeedSubscription> loadFeedSubscriptions(const std::string& filename = "feeds.txt") {
     std::vector<FeedSubscription> feeds;
     std::ifstream file(filename);
@@ -536,31 +564,32 @@ void rewriteFeedSubscriptions(const std::vector<FeedSubscription>& feeds, const 
     std::ofstream file(filename, std::ios::trunc);
     if (file.is_open()) {
         for (const auto& f : feeds) {
-            file << f.category << "|" << f.title << "|" << f.url << "\n";
+            file << f.category << "|" << f.title << "|" << cleanUrlString(f.url) << "\n";
         }
     }
 }
 
-std::set<std::string> loadSeenFeedUrls(const std::string& filename = "seen_feeds.txt") {
-    std::set<std::string> seen;
+std::set<std::string> loadReadFeedUrls(const std::string& filename = "read_feeds.txt") {
+    std::set<std::string> readUrls;
     std::ifstream file(filename);
     std::string line;
     while (std::getline(file, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (!line.empty()) seen.insert(line);
+        std::string cleaned = cleanUrlString(line);
+        if (!cleaned.empty()) readUrls.insert(cleaned);
     }
-    return seen;
+    return readUrls;
 }
 
-void markFeedUrlsAsSeen(const std::vector<std::string>& urls, const std::string& filename = "seen_feeds.txt") {
+void markFeedUrlsAsRead(const std::vector<std::string>& urls, const std::string& filename = "read_feeds.txt") {
     if (urls.empty()) return;
-    std::set<std::string> seen = loadSeenFeedUrls(filename);
+    std::set<std::string> readUrls = loadReadFeedUrls(filename);
     std::ofstream file(filename, std::ios::app);
     if (file.is_open()) {
         for (const auto& u : urls) {
-            if (!u.empty() && seen.find(u) == seen.end()) {
-                file << u << "\n";
-                seen.insert(u);
+            std::string cleaned = cleanUrlString(u);
+            if (!cleaned.empty() && readUrls.find(cleaned) == readUrls.end()) {
+                file << cleaned << "\n";
+                readUrls.insert(cleaned);
             }
         }
     }
@@ -833,36 +862,22 @@ std::string decodeHtmlEntities(const std::string& s) {
     std::string decoded;
     decoded.reserve(s.size());
 
-    auto matchCaseInsensitive = [&](size_t pos, const char* pat) -> size_t {
-        size_t len = strlen(pat);
-        if (pos + len > s.size()) return 0;
-        for (size_t k = 0; k < len; ++k) {
-            if (tolower(static_cast<unsigned char>(s[pos + k])) != pat[k]) return 0;
-        }
-        return len;
-        };
-
     for (size_t i = 0; i < s.size(); ++i) {
         if (s[i] == '&') {
             size_t len = 0;
-            // &
             if (matchEntityAt(s, i, { '&','a','m','p',';' }, len)) { decoded.push_back('&'); i += len - 1; continue; }
-            // < >
             if (matchEntityAt(s, i, { '&','l','t',';' }, len)) { decoded.push_back('<'); i += len - 1; continue; }
             if (matchEntityAt(s, i, { '&','g','t',';' }, len)) { decoded.push_back('>'); i += len - 1; continue; }
-            // " “ ”
             if (matchEntityAt(s, i, { '&','q','u','o','t',';' }, len) ||
                 matchEntityAt(s, i, { '&','l','d','q','u','o',';' }, len) ||
                 matchEntityAt(s, i, { '&','r','d','q','u','o',';' }, len)) {
                 decoded.push_back(static_cast<char>(34)); i += len - 1; continue;
             }
-            // ' ‘ ’
             if (matchEntityAt(s, i, { '&','a','p','o','s',';' }, len) ||
                 matchEntityAt(s, i, { '&','l','s','q','u','o',';' }, len) ||
                 matchEntityAt(s, i, { '&','r','s','q','u','o',';' }, len)) {
                 decoded.push_back(static_cast<char>(39)); i += len - 1; continue;
             }
-            //   — – … •
             if (matchEntityAt(s, i, { '&','n','b','s','p',';' }, len)) { decoded.push_back(' '); i += len - 1; continue; }
             if (matchEntityAt(s, i, { '&','m','d','a','s','h',';' }, len)) { decoded.append("--"); i += len - 1; continue; }
             if (matchEntityAt(s, i, { '&','n','d','a','s','h',';' }, len)) { decoded.push_back('-'); i += len - 1; continue; }
@@ -949,7 +964,7 @@ std::string discoverRssFeedUrl(const std::string& html, const std::string& baseU
         std::string tag = m[0].str();
         std::smatch hrefMatch;
         if (std::regex_search(tag, hrefMatch, std::regex("href=[\"']([^\"']+)[\"']", std::regex::icase))) {
-            std::string href = hrefMatch[1].str();
+            std::string href = cleanUrlString(hrefMatch[1].str());
             if (href.rfind("//", 0) == 0) return "https:" + href;
             if (!href.empty() && href[0] == '/') return baseUrl + href;
             if (href.find("://") == std::string::npos) return baseUrl + "/" + href;
@@ -988,7 +1003,7 @@ std::string applyReaderModeFilter(std::string html) {
     return html;
 }
 
-// Helper: fast, non-recursive XML/HTML tag extraction (avoids std::regex stack overflow on large RSS feeds)
+// Helper: fast, non-recursive XML/HTML tag extraction
 std::string extractTagContentFast(const std::string& src, const std::string& tagName, size_t startPos, size_t endPos, size_t* outNextPos = nullptr) {
     if (startPos >= endPos || endPos > src.size()) return "";
     std::string lowerSrc = src.substr(startPos, endPos - startPos);
@@ -1085,7 +1100,7 @@ std::string extractAtomOrRssLink(const std::string& block) {
                 if (q == '"' || q == '\'') {
                     size_t endQ = openTag.find(q, hrefPos + 6);
                     if (endQ != std::string::npos) {
-                        std::string href = openTag.substr(hrefPos + 6, endQ - (hrefPos + 6));
+                        std::string href = cleanUrlString(openTag.substr(hrefPos + 6, endQ - (hrefPos + 6)));
                         if (!href.empty()) return href;
                     }
                 }
@@ -1093,7 +1108,7 @@ std::string extractAtomOrRssLink(const std::string& block) {
 
             size_t closeLink = lowerBlock.find("</link>", gt + 1);
             if (closeLink != std::string::npos) {
-                std::string inner = stripCdataAndCleanText(block.substr(gt + 1, closeLink - (gt + 1)));
+                std::string inner = cleanUrlString(stripCdataAndCleanText(block.substr(gt + 1, closeLink - (gt + 1))));
                 if (!inner.empty()) return inner;
             }
         }
@@ -1103,7 +1118,7 @@ std::string extractAtomOrRssLink(const std::string& block) {
 }
 
 // --- RSS / Atom Feed Parser ---
-void parseRssFeed(const std::string& rawXml, std::vector<LinkItem>& pageLinks, std::string& outTitle, std::string& outPlainContent, bool trackSeen = false) {
+void parseRssFeed(const std::string& rawXml, std::vector<LinkItem>& pageLinks, std::string& outTitle, std::string& outPlainContent) {
     outTitle = stripCdataAndCleanText(extractTagContentFast(rawXml, "title", 0, rawXml.size()));
     if (outTitle.empty()) outTitle = "RSS / Atom Feed";
 
@@ -1119,10 +1134,10 @@ void parseRssFeed(const std::string& rawXml, std::vector<LinkItem>& pageLinks, s
         std::string title;
         std::string link;
         std::string desc;
-        bool isNew;
+        bool isRead;
     };
 
-    std::set<std::string> seenUrls = trackSeen ? loadSeenFeedUrls() : std::set<std::string>();
+    std::set<std::string> readUrls = loadReadFeedUrls();
     std::vector<SingleFeedEntry> entries;
 
     size_t cursor = 0;
@@ -1133,34 +1148,34 @@ void parseRssFeed(const std::string& rawXml, std::vector<LinkItem>& pageLinks, s
         cursor = nextPos;
 
         std::string itemTitle = stripCdataAndCleanText(extractTagContentFast(block, "title", 0, block.size()));
-        std::string itemLink = extractAtomOrRssLink(block);
+        std::string itemLink = cleanUrlString(extractAtomOrRssLink(block));
         std::string itemDesc = extractTagContentFast(block, "description", 0, block.size());
         if (itemDesc.empty()) itemDesc = extractTagContentFast(block, "summary", 0, block.size());
         if (itemDesc.empty()) itemDesc = extractTagContentFast(block, "content", 0, block.size());
         itemDesc = stripCdataAndCleanText(itemDesc);
 
         if (!itemTitle.empty()) {
-            bool isUnseen = trackSeen && !itemLink.empty() && (seenUrls.find(itemLink) == seenUrls.end());
-            entries.push_back({ itemTitle, itemLink, itemDesc, isUnseen });
+            bool alreadyRead = !itemLink.empty() && (readUrls.find(itemLink) != readUrls.end());
+            entries.push_back({ itemTitle, itemLink, itemDesc, alreadyRead });
         }
     }
 
-    if (trackSeen) {
-        std::stable_sort(entries.begin(), entries.end(), [](const SingleFeedEntry& a, const SingleFeedEntry& b) {
-            return a.isNew && !b.isNew;
-            });
-    }
+    std::stable_sort(entries.begin(), entries.end(), [](const SingleFeedEntry& a, const SingleFeedEntry& b) {
+        return !a.isRead && b.isRead;
+        });
 
-    std::vector<std::string> newlyDisplayedUrls;
     int count = 0;
     for (const auto& entry : entries) {
         count++;
         std::cout << "  " << YELLOW << BOLD << count << ". ";
-        if (entry.isNew) {
-            std::cout << GREEN << BOLD << "[NEW] " << RESET;
+        if (!entry.isRead) {
+            std::cout << GREEN << BOLD << "[NEW] " << RESET << WHITE << entry.title << RESET << "\n";
+            outPlainContent += std::to_string(count) + ". [NEW] " + entry.title + "\n";
         }
-        std::cout << WHITE << entry.title << RESET << "\n";
-        outPlainContent += std::to_string(count) + ". " + (entry.isNew ? "[NEW] " : "") + entry.title + "\n";
+        else {
+            std::cout << BLUE << "[READ] " << WHITE << entry.title << RESET << "\n";
+            outPlainContent += std::to_string(count) + ". [READ] " + entry.title + "\n";
+        }
 
         if (!entry.desc.empty()) {
             std::string shortDesc = (entry.desc.length() > 260) ? (entry.desc.substr(0, 257) + "...") : entry.desc;
@@ -1172,21 +1187,14 @@ void parseRssFeed(const std::string& rawXml, std::vector<LinkItem>& pageLinks, s
 
         if (!entry.link.empty()) {
             pageLinks.push_back({ entry.title, entry.link });
-            if (trackSeen) {
-                newlyDisplayedUrls.push_back(entry.link);
-            }
         }
-    }
-
-    if (trackSeen && !newlyDisplayedUrls.empty()) {
-        markFeedUrlsAsSeen(newlyDisplayedUrls);
     }
 }
 
 // --- Combined Feed Fetcher for Subscriptions ([D]) & Background Auto-Updater ---
 std::vector<AggregatedFeedItem> fetchAllSubscribedFeeds(const std::string& filterCategory = "") {
     std::vector<FeedSubscription> subs = loadFeedSubscriptions();
-    std::set<std::string> seenUrls = loadSeenFeedUrls();
+    std::set<std::string> readUrls = loadReadFeedUrls();
     std::vector<AggregatedFeedItem> combined;
 
     for (const auto& sub : subs) {
@@ -1209,7 +1217,7 @@ std::vector<AggregatedFeedItem> fetchAllSubscribedFeeds(const std::string& filte
             cursor = nextPos;
 
             std::string itemTitle = stripCdataAndCleanText(extractTagContentFast(block, "title", 0, block.size()));
-            std::string itemLink = extractAtomOrRssLink(block);
+            std::string itemLink = cleanUrlString(extractAtomOrRssLink(block));
             std::string itemDesc = extractTagContentFast(block, "description", 0, block.size());
             if (itemDesc.empty()) itemDesc = extractTagContentFast(block, "summary", 0, block.size());
             if (itemDesc.empty()) itemDesc = extractTagContentFast(block, "content", 0, block.size());
@@ -1217,8 +1225,8 @@ std::vector<AggregatedFeedItem> fetchAllSubscribedFeeds(const std::string& filte
 
             if (!itemTitle.empty()) {
                 perFeedCount++;
-                bool isUnseen = !itemLink.empty() && (seenUrls.find(itemLink) == seenUrls.end());
-                combined.push_back({ subCat, sub.title, itemTitle, itemLink, itemDesc, isUnseen });
+                bool isUnreadNew = itemLink.empty() || (readUrls.find(itemLink) == readUrls.end());
+                combined.push_back({ subCat, sub.title, itemTitle, itemLink, itemDesc, isUnreadNew });
             }
         }
     }
@@ -1259,7 +1267,6 @@ void renderCombinedFeedDigest(
         return;
     }
 
-    std::vector<std::string> newlyDisplayedUrls;
     std::string currentCatHeader = "";
     int count = 0;
     for (const auto& item : items) {
@@ -1272,11 +1279,13 @@ void renderCombinedFeedDigest(
         count++;
         std::cout << "  " << YELLOW << BOLD << count << ". ";
         if (item.isNew) {
-            std::cout << GREEN << BOLD << "[NEW] " << RESET;
+            std::cout << GREEN << BOLD << "[NEW] " << RESET << CYAN << "[" << item.feedName << "] " << WHITE << item.title << RESET << "\n";
+            outPlainContent += std::to_string(count) + ". [NEW] [" + item.feedName + "] " + item.title + "\n";
         }
-        std::cout << CYAN << "[" << item.feedName << "] " << WHITE << item.title << RESET << "\n";
-
-        outPlainContent += std::to_string(count) + ". " + (item.isNew ? "[NEW] " : "") + "[" + item.feedName + "] " + item.title + "\n";
+        else {
+            std::cout << BLUE << "[READ] " << CYAN << "[" << item.feedName << "] " << WHITE << item.title << RESET << "\n";
+            outPlainContent += std::to_string(count) + ". [READ] [" + item.feedName + "] " + item.title + "\n";
+        }
 
         if (!item.desc.empty()) {
             std::string shortDesc = (item.desc.length() > 240) ? (item.desc.substr(0, 237) + "...") : item.desc;
@@ -1286,14 +1295,11 @@ void renderCombinedFeedDigest(
         std::cout << "\n";
         outPlainContent += "\n";
 
-        if (!item.link.empty()) {
-            pageLinks.push_back({ "[" + item.feedName + "] " + item.title, item.link });
-            newlyDisplayedUrls.push_back(item.link);
+        std::string cleanedLink = cleanUrlString(item.link);
+        if (!cleanedLink.empty()) {
+            pageLinks.push_back({ "[" + item.feedName + "] " + item.title, cleanedLink });
         }
     }
-
-    markFeedUrlsAsSeen(newlyDisplayedUrls);
-    g_newFeedItemsCount = 0;
 }
 
 void backgroundFeedPoller() {
@@ -1311,15 +1317,15 @@ void backgroundFeedPoller() {
         if (elapsedSeconds >= pollIntervalSeconds) {
             elapsedSeconds = 0;
             std::vector<AggregatedFeedItem> latest = fetchAllSubscribedFeeds();
-            int newCount = 0;
+            int unreadNewCount = 0;
             for (const auto& item : latest) {
-                if (item.isNew) newCount++;
+                if (item.isNew) unreadNewCount++;
             }
             {
                 std::lock_guard<std::mutex> lock(g_feedMutex);
                 g_cachedDigestItems = latest;
             }
-            g_newFeedItemsCount = newCount;
+            g_newFeedItemsCount = unreadNewCount;
         }
     }
 }
@@ -1343,7 +1349,7 @@ void parseHtmlPage(std::string html, const std::string& baseUrl, std::vector<Lin
     auto linksBegin = std::sregex_iterator(html.begin(), html.end(), linkRegex);
     auto linksEnd = std::sregex_iterator();
     for (auto it = linksBegin; it != linksEnd; ++it) {
-        std::string href = (*it)[1].str();
+        std::string href = cleanUrlString((*it)[1].str());
         std::string text = stripHtmlTagsQuoteAware((*it)[2].str());
         text = std::regex_replace(text, std::regex("\\s+"), " ");
         text.erase(0, text.find_first_not_of(" "));
@@ -1436,6 +1442,18 @@ void parseHtmlPage(std::string html, const std::string& baseUrl, std::vector<Lin
     }
 }
 
+void writeMainPromptAtRow(SHORT row, const std::string& typedSoFar = "", bool updateRowRecord = false) {
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (row < 0) row = 0;
+
+    if (updateRowRecord) {
+        g_promptRow = row;
+    }
+
+    SetConsoleCursorPosition(hOut, { 0, g_promptRow });
+    std::cout << "\r\033[2K" << GREEN << "  Select option > " << RESET << WHITE << typedSoFar << RESET << std::flush;
+}
+
 // --- Paginated Links & Navigation Menu Renderer ---
 void renderNavigationMenu(
     const std::vector<LinkItem>& pageLinks,
@@ -1443,14 +1461,23 @@ void renderNavigationMenu(
     bool expandAllLinks,
     const std::vector<std::string>& history,
     int historyIndex,
-    bool readerMode
+    bool readerMode,
+    bool forceRedraw = false
 ) {
+    if (g_menuRenderedForCurrentView && !forceRedraw) {
+        writeMainPromptAtRow(g_promptRow, "", false);
+        return;
+    }
+
+    if (g_recorderPtr) g_recorderPtr->syncWidth();
+
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (menuStartRow < 0) menuStartRow = 0;
     SetConsoleCursorPosition(hOut, { 0, menuStartRow });
-    std::cout << "\033[J";
+    std::cout << "\033[J" << std::flush;
 
     if (static_cast<size_t>(menuStartRow) < recordedLines.size()) {
-        recordedLines.resize(menuStartRow + 1);
+        recordedLines.resize(static_cast<size_t>(menuStartRow) + 1);
         recordedLines.back().clear();
         recordedCol = 0;
         inAnsiSeq = false;
@@ -1513,11 +1540,15 @@ void renderNavigationMenu(
         << YELLOW << "[X]" << WHITE << " Exit\n"
         << GRAY << "  (Up/Down/PgUp/PgDn to scroll)\n\n" << RESET;
 
-    std::cout << GREEN << "  Select option > " << RESET << std::flush;
+    CONSOLE_SCREEN_BUFFER_INFO csbiEnd;
+    SHORT actualPromptRow = static_cast<SHORT>(std::max<size_t>(0, recordedLines.size() - 1));
+    if (GetConsoleScreenBufferInfo(hOut, &csbiEnd)) {
+        actualPromptRow = csbiEnd.dwCursorPosition.Y;
+    }
+    writeMainPromptAtRow(actualPromptRow, "", true);
+    g_menuRenderedForCurrentView = true;
 }
 
-// Renames oldCategory to newCategory across any container whose elements have a .category member.
-// Returns the number of items updated.
 template <typename ItemContainer>
 size_t renameCategoryInItems(ItemContainer& items, const std::string& oldCategory, const std::string& newCategory) {
     size_t updatedCount = 0;
@@ -1531,8 +1562,6 @@ size_t renameCategoryInItems(ItemContainer& items, const std::string& oldCategor
     return updatedCount;
 }
 
-// Prompts the user to pick an existing category to rename, enter the new name
-// (reusing an existing category if matched case-insensitively), and confirm with Y/N.
 bool promptRenameCategory(
     const std::vector<std::string>& existingCategories,
     std::string& outOldCategory,
@@ -1593,11 +1622,21 @@ bool promptRenameCategory(
     }
 }
 
-
+void pushHistoryEntry(std::vector<std::string>& history, int& historyIndex, const std::string& entry) {
+    if (entry.empty()) return;
+    if (historyIndex < 0 || history[historyIndex] != entry) {
+        if (historyIndex + 1 < static_cast<int>(history.size())) {
+            history.erase(history.begin() + historyIndex + 1, history.end());
+        }
+        history.push_back(entry);
+        historyIndex = static_cast<int>(history.size()) - 1;
+    }
+}
 
 int main() {
     initConsoleMode();
     CoutRecorder recorder(std::cout.rdbuf());
+    g_recorderPtr = &recorder;
     std::cout.rdbuf(&recorder);
 
     curl_global_init(CURL_GLOBAL_DEFAULT);
@@ -1650,8 +1689,8 @@ int main() {
             }
 
             articleStartRow = 0;
-            menuStartRow = static_cast<SHORT>(recordedLines.size() - 1);
-            renderNavigationMenu(pageLinks, 0, false, history, historyIndex, readerMode);
+            menuStartRow = static_cast<SHORT>(std::max<size_t>(0, recordedLines.size() - 1));
+            renderNavigationMenu(pageLinks, 0, false, history, historyIndex, readerMode, true);
             scrollToRow(0);
             isStartupMenu = false;
         }
@@ -1674,94 +1713,152 @@ int main() {
                 if (inputUrl == "exit" || inputUrl == "EXIT") break;
             }
 
-            if (inputUrl.find("://") == std::string::npos) {
-                inputUrl = "https://" + inputUrl;
-            }
+            if (inputUrl == "feeds://combined-digest") {
+                std::vector<FeedSubscription> subs = loadFeedSubscriptions();
+                system("cls");
+                resetRecordedScreen();
+                std::cout << "\n  " << CYAN << "Fetching latest headlines from " << subs.size() << " subscribed feed(s)..." << RESET << std::flush;
 
-            system("cls");
-            resetRecordedScreen();
-
-            bool fetchOk = true;
-            if (!isRerenderOnly) {
-                fetchOk = fetchAndParseHtml(inputUrl, "page.html");
-                if (!fetchOk && inputUrl.rfind("https://", 0) == 0) {
-                    std::string httpFallback = "http://" + inputUrl.substr(8);
-                    if (fetchAndParseHtml(httpFallback, "page.html")) {
-                        inputUrl = httpFallback;
-                        fetchOk = true;
-                    }
+                std::vector<AggregatedFeedItem> items;
+                try {
+                    items = fetchAllSubscribedFeeds();
                 }
-            }
-            bool isSecure = fetchOk && (inputUrl.find("https://") == 0);
+                catch (...) {
+                    items.clear();
+                }
+                {
+                    std::lock_guard<std::mutex> lock(g_feedMutex);
+                    g_cachedDigestItems = items;
+                }
 
-            printBrowserHeader(inputUrl, isSecure, readerMode);
-            if (!fetchOk) {
-                std::cout << "  " << YELLOW << "Failed to load URL (connection or SSL verification error).\n\n" << RESET;
-                articleStartRow = 0;
+                system("cls");
+                resetRecordedScreen();
+
+                if (!isHistoryNav) {
+                    pushHistoryEntry(history, historyIndex, inputUrl);
+                }
                 isHistoryNav = false;
                 isRerenderOnly = false;
+
+                currentActiveUrl = "";
+                currentPageTitle = "Subscribed Feeds Digest";
+                currentPageContent = "";
+                pageLinks.clear();
+                isOfflineArticleView = true;
+
+                printBrowserHeader("Subscribed RSS Feeds Digest (" + std::to_string(subs.size()) + " feeds)", true, false);
+                renderCombinedFeedDigest(items, "Subscribed Feeds - Latest Headlines", pageLinks, currentPageTitle, currentPageContent);
+
+                std::cout << "\n";
+                menuStartRow = static_cast<SHORT>(std::max<size_t>(0, recordedLines.size() - 1));
+                renderNavigationMenu(pageLinks, 0, false, history, historyIndex, readerMode, true);
+                scrollToRow(articleStartRow);
+            }
+            else if (inputUrl.rfind("feeds://category/", 0) == 0) {
+                std::string chosenCat = inputUrl.substr(17);
+                system("cls");
+                resetRecordedScreen();
+                std::cout << "\n  " << CYAN << "Fetching latest headlines for [" << chosenCat << "]..." << RESET << std::flush;
+
+                std::vector<AggregatedFeedItem> items = fetchAllSubscribedFeeds(chosenCat);
+
+                system("cls");
+                resetRecordedScreen();
+
+                if (!isHistoryNav) {
+                    pushHistoryEntry(history, historyIndex, inputUrl);
+                }
+                isHistoryNav = false;
+                isRerenderOnly = false;
+
+                currentActiveUrl = "";
+                currentPageTitle = "Feeds: " + chosenCat;
+                currentPageContent = "";
+                pageLinks.clear();
+                isOfflineArticleView = true;
+
+                printBrowserHeader("Subscribed RSS Feeds - Category: " + chosenCat, true, false);
+                renderCombinedFeedDigest(items, "Category Digest: " + chosenCat, pageLinks, currentPageTitle, currentPageContent);
+
+                std::cout << "\n";
+                menuStartRow = static_cast<SHORT>(std::max<size_t>(0, recordedLines.size() - 1));
+                renderNavigationMenu(pageLinks, 0, false, history, historyIndex, readerMode, true);
+                scrollToRow(articleStartRow);
             }
             else {
-                currentActiveUrl = inputUrl;
-
-                if (!isHistoryNav && !isRerenderOnly) {
-                    if (historyIndex < 0 || history[historyIndex] != inputUrl) {
-                        if (historyIndex + 1 < static_cast<int>(history.size())) {
-                            history.erase(history.begin() + historyIndex + 1, history.end());
-                        }
-                        history.push_back(inputUrl);
-                        historyIndex = static_cast<int>(history.size()) - 1;
-                    }
+                if (inputUrl.find("://") == std::string::npos) {
+                    inputUrl = "https://" + inputUrl;
                 }
-                isHistoryNav = false;
-                isRerenderOnly = false;
+                inputUrl = cleanUrlString(inputUrl);
 
-                saveSessionState(inputUrl, readerMode, g_autoUpdateEnabled.load());
+                system("cls");
+                resetRecordedScreen();
 
-                std::string baseUrl = inputUrl;
-                size_t first_slash = baseUrl.find("/", 8);
-                if (first_slash != std::string::npos) {
-                    baseUrl = baseUrl.substr(0, first_slash);
-                }
-
-                std::ifstream checkFile("page.html");
-                std::string headContent((std::istreambuf_iterator<char>(checkFile)), std::istreambuf_iterator<char>());
-                checkFile.close();
-
-                bool isRssFeed = (inputUrl.find(".xml") != std::string::npos ||
-                    inputUrl.find(".rss") != std::string::npos ||
-                    inputUrl.find("/rss") != std::string::npos ||
-                    inputUrl.find("/feed") != std::string::npos ||
-                    headContent.find("<rss") != std::string::npos ||
-                    headContent.find("<feed") != std::string::npos);
-
-                currentPageIsFeed = isRssFeed;
-                if (isRssFeed) {
-                    bool isSubscribedFeed = nextFeedIsSubscribed;
-                    nextFeedIsSubscribed = false;
-                    if (!isSubscribedFeed) {
-                        std::vector<FeedSubscription> subs = loadFeedSubscriptions();
-                        std::string cleanCurr = cleanUrlString(inputUrl);
-                        for (const auto& s : subs) {
-                            if (s.url == cleanCurr) {
-                                isSubscribedFeed = true;
-                                break;
-                            }
+                bool fetchOk = true;
+                if (!isRerenderOnly) {
+                    fetchOk = fetchAndParseHtml(inputUrl, "page.html");
+                    if (!fetchOk && inputUrl.rfind("https://", 0) == 0) {
+                        std::string httpFallback = "http://" + inputUrl.substr(8);
+                        if (fetchAndParseHtml(httpFallback, "page.html")) {
+                            inputUrl = httpFallback;
+                            fetchOk = true;
                         }
                     }
-                    parseRssFeed(headContent, pageLinks, currentPageTitle, currentPageContent, isSubscribedFeed);
+                }
+                bool isSecure = fetchOk && (inputUrl.find("https://") == 0);
+
+                printBrowserHeader(inputUrl, isSecure, readerMode);
+                if (!fetchOk) {
+                    std::cout << "  " << YELLOW << "Failed to load URL (connection or SSL verification error).\n\n" << RESET;
+                    articleStartRow = 0;
+                    isHistoryNav = false;
+                    isRerenderOnly = false;
                 }
                 else {
-                    nextFeedIsSubscribed = false;
-                    discoveredFeedOnPage = discoverRssFeedUrl(headContent, baseUrl);
-                    parseHtmlPage(headContent, baseUrl, pageLinks, currentPageTitle, currentPageContent, readerMode);
-                }
-            }
+                    currentActiveUrl = inputUrl;
 
-            std::cout << "\n";
-            menuStartRow = static_cast<SHORT>(recordedLines.size() - 1);
-            renderNavigationMenu(pageLinks, 0, false, history, historyIndex, readerMode);
-            scrollToRow(articleStartRow);
+                    if (!isHistoryNav && !isRerenderOnly) {
+                        pushHistoryEntry(history, historyIndex, inputUrl);
+                    }
+                    isHistoryNav = false;
+                    isRerenderOnly = false;
+
+                    saveSessionState(inputUrl, readerMode, g_autoUpdateEnabled.load());
+
+                    std::string baseUrl = inputUrl;
+                    size_t first_slash = baseUrl.find("/", 8);
+                    if (first_slash != std::string::npos) {
+                        baseUrl = baseUrl.substr(0, first_slash);
+                    }
+
+                    std::ifstream checkFile("page.html");
+                    std::string headContent((std::istreambuf_iterator<char>(checkFile)), std::istreambuf_iterator<char>());
+                    checkFile.close();
+
+                    bool isRssFeed = (inputUrl.find(".xml") != std::string::npos ||
+                        inputUrl.find(".rss") != std::string::npos ||
+                        inputUrl.find("/rss") != std::string::npos ||
+                        inputUrl.find("/feed") != std::string::npos ||
+                        headContent.find("<rss") != std::string::npos ||
+                        headContent.find("<feed") != std::string::npos);
+
+                    currentPageIsFeed = isRssFeed;
+                    if (isRssFeed) {
+                        nextFeedIsSubscribed = false;
+                        parseRssFeed(headContent, pageLinks, currentPageTitle, currentPageContent);
+                    }
+                    else {
+                        nextFeedIsSubscribed = false;
+                        discoveredFeedOnPage = discoverRssFeedUrl(headContent, baseUrl);
+                        parseHtmlPage(headContent, baseUrl, pageLinks, currentPageTitle, currentPageContent, readerMode);
+                    }
+                }
+
+                std::cout << "\n";
+                menuStartRow = static_cast<SHORT>(std::max<size_t>(0, recordedLines.size() - 1));
+                renderNavigationMenu(pageLinks, 0, false, history, historyIndex, readerMode, true);
+                scrollToRow(articleStartRow);
+            }
         }
 
         int linkPage = 0;
@@ -1769,7 +1866,6 @@ int main() {
         int lastShownNewBadge = g_newFeedItemsCount.load();
 
         while (true) {
-            SHORT promptRow = static_cast<SHORT>(recordedLines.size() - 1);
             std::string choice = "";
 
             while (true) {
@@ -1781,8 +1877,7 @@ int main() {
                         if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbiKeep)) {
                             savedTop = csbiKeep.srWindow.Top;
                         }
-                        renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
-                        promptRow = static_cast<SHORT>(recordedLines.size() - 1);
+                        renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
                         scrollToRow(savedTop);
                     }
                     Sleep(50);
@@ -1799,7 +1894,7 @@ int main() {
                         if (!lastSearchTerm.empty()) {
                             if (!searchInPage(lastSearchTerm, menuStartRow)) {
                                 scrollToRow(menuStartRow);
-                                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(promptRow + 1) });
+                                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
                                 std::cout << YELLOW << "  End of page reached for: " << lastSearchTerm << "          " << RESET << std::flush;
                             }
                         }
@@ -1818,7 +1913,7 @@ int main() {
                     CONSOLE_SCREEN_BUFFER_INFO csbiBottom;
                     if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbiBottom)) {
                         SHORT winHeight = csbiBottom.srWindow.Bottom - csbiBottom.srWindow.Top;
-                        scrollToRow(std::max<SHORT>(0, promptRow - winHeight));
+                        scrollToRow(std::max<SHORT>(0, static_cast<SHORT>(g_promptRow - winHeight + 1)));
                     }
                 }
                 else if (choice.empty() && (ch == 'i' || ch == 'I')) {
@@ -1831,31 +1926,28 @@ int main() {
                         break;
                     }
                     else {
-                        renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
-                        promptRow = static_cast<SHORT>(recordedLines.size() - 1);
+                        renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
                     }
                 }
                 else if (choice.empty() && (ch == 'o' || ch == 'O')) {
                     bool newState = !g_autoUpdateEnabled.load();
                     g_autoUpdateEnabled = newState;
                     saveSessionState(loadSessionState().lastUrl, readerMode, newState);
-                    renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
-                    promptRow = static_cast<SHORT>(recordedLines.size() - 1);
+                    renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
                     scrollToRow(menuStartRow);
-                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(promptRow + 1) });
+                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
                     if (newState) {
                         std::cout << "  " << GREEN << "Auto-RSS background updates ENABLED (checks feeds every 10 min)." << RESET << std::flush;
                     }
                     else {
                         std::cout << "  " << YELLOW << "Auto-RSS background updates DISABLED (manual refresh via [D])." << RESET << std::flush;
                     }
-                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 18, promptRow });
+                    writeMainPromptAtRow(g_promptRow, "", false);
                 }
                 else if (choice.empty() && ch == ',') {
                     if (!expandAllLinks && linkPage > 0) {
                         linkPage--;
-                        renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
-                        promptRow = static_cast<SHORT>(recordedLines.size() - 1);
+                        renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
                         scrollToRow(menuStartRow);
                     }
                     else {
@@ -1866,16 +1958,14 @@ int main() {
                     int totalPages = (static_cast<int>(pageLinks.size()) + 49) / 50;
                     if (!expandAllLinks && linkPage + 1 < totalPages) {
                         linkPage++;
-                        renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
-                        promptRow = static_cast<SHORT>(recordedLines.size() - 1);
+                        renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
                         scrollToRow(menuStartRow);
                     }
                 }
                 else if (choice.empty() && (ch == 'e' || ch == 'E')) {
                     if (!expandAllLinks && pageLinks.size() > 50) {
                         expandAllLinks = true;
-                        renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
-                        promptRow = static_cast<SHORT>(recordedLines.size() - 1);
+                        renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
                         scrollToRow(menuStartRow);
                     }
                 }
@@ -1909,29 +1999,27 @@ int main() {
                 else if (ch == '\b') {
                     if (!choice.empty()) {
                         choice.pop_back();
-                        std::cout << "\b \b" << std::flush;
+                        writeMainPromptAtRow(g_promptRow, choice, false);
                     }
                 }
                 else if (isprint(ch)) {
-                    if (choice.empty()) {
-                        SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, promptRow });
-                        std::cout << GREEN << "  Select option > " << RESET << std::string(40, ' ') << std::flush;
-                        SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 18, promptRow });
-                    }
                     choice += static_cast<char>(ch);
-                    std::cout << static_cast<char>(ch) << std::flush;
+                    writeMainPromptAtRow(g_promptRow, choice, false);
                 }
             }
 
-            if (choice.empty()) continue;
+            if (choice.empty()) {
+                writeMainPromptAtRow(g_promptRow, "", false);
+                continue;
+            }
 
             if (choice == "resume" || choice == "toggle_reader") {
                 break;
             }
             else if (choice == "x" || choice == "X") {
                 scrollToRow(menuStartRow);
-                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(promptRow + 1) });
-                std::cout << "  " << YELLOW << "Exit program? (y/n): " << RESET << std::flush;
+                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                std::cout << "\033[J  " << YELLOW << "Exit program? (y/n): " << RESET << std::flush;
 
                 int confirm = _getch();
                 if (confirm == 'y' || confirm == 'Y') {
@@ -1941,17 +2029,16 @@ int main() {
                     return 0;
                 }
 
-                std::cout << "\r\033[J" << std::flush;
-                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, promptRow });
-                std::cout << GREEN << "  Select option > " << RESET << std::string(20, ' ') << std::flush;
-                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 18, promptRow });
+                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                std::cout << "\033[J" << std::flush;
+                writeMainPromptAtRow(g_promptRow, "", false);
                 continue;
             }
             else if (choice == "d" || choice == "D") {
                 while (true) {
                     std::vector<FeedSubscription> subs = loadFeedSubscriptions();
                     scrollToRow(menuStartRow);
-                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(promptRow + 1) });
+                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
                     std::cout << "\033[J\n" << CYAN << "  === RSS FEED SUBSCRIPTIONS (" << subs.size() << ") ===\n" << RESET;
 
                     if (currentPageIsFeed && !currentActiveUrl.empty()) {
@@ -2103,9 +2190,10 @@ int main() {
                         std::vector<AggregatedFeedItem> allItems = fetchAllSubscribedFeeds();
                         std::vector<std::string> urlsToMark;
                         for (const auto& it : allItems) {
-                            if (!it.link.empty()) urlsToMark.push_back(it.link);
+                            std::string cleanedLink = cleanUrlString(it.link);
+                            if (!cleanedLink.empty()) urlsToMark.push_back(cleanedLink);
                         }
-                        markFeedUrlsAsSeen(urlsToMark);
+                        markFeedUrlsAsRead(urlsToMark);
                         g_newFeedItemsCount = 0;
                         std::cout << " " << GREEN << "Done!\n" << RESET;
                         continue;
@@ -2122,71 +2210,16 @@ int main() {
                         try {
                             int cIdx = std::stoi(catPick);
                             if (cIdx >= 1 && cIdx <= static_cast<int>(cats.size())) {
-                                std::string chosenCat = cats[cIdx - 1];
-                                std::cout << "\n  " << CYAN << "Fetching latest headlines for [" << chosenCat << "]..." << RESET << std::flush;
-                                std::vector<AggregatedFeedItem> items = fetchAllSubscribedFeeds(chosenCat);
-
-                                system("cls");
-                                resetRecordedScreen();
-
-                                inputUrl = "feeds://category/" + chosenCat;
-                                currentActiveUrl = "";
-                                currentPageTitle = "Feeds: " + chosenCat;
-                                currentPageContent = "";
-                                pageLinks.clear();
-                                isOfflineArticleView = true;
-
-                                printBrowserHeader("Subscribed RSS Feeds - Category: " + chosenCat, true, false);
-                                renderCombinedFeedDigest(items, "Category Digest: " + chosenCat, pageLinks, currentPageTitle, currentPageContent);
-
-                                std::cout << "\n";
-                                menuStartRow = static_cast<SHORT>(recordedLines.size() - 1);
-                                linkPage = 0;
-                                expandAllLinks = false;
-                                renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
-                                scrollToRow(articleStartRow);
-                                goto skip_feed_menu_redraw;
+                                nextUrl = "feeds://category/" + cats[cIdx - 1];
+                                break;
                             }
                         }
                         catch (...) {}
                         continue;
                     }
                     else if (feedCmd == "0" && !subs.empty()) {
-                        SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(promptRow + 1) });
-                        std::cout << "\033[J\n  " << CYAN << "Fetching latest headlines from " << subs.size() << " subscribed feed(s)..." << RESET << std::flush;
-
-                        std::vector<AggregatedFeedItem> items;
-                        try {
-                            items = fetchAllSubscribedFeeds();
-                        }
-                        catch (...) {
-                            items.clear();
-                        }
-                        {
-                            std::lock_guard<std::mutex> lock(g_feedMutex);
-                            g_cachedDigestItems = items;
-                        }
-
-                        system("cls");
-                        resetRecordedScreen();
-
-                        inputUrl = "feeds://combined-digest";
-                        currentActiveUrl = "";
-                        currentPageTitle = "Subscribed Feeds Digest";
-                        currentPageContent = "";
-                        pageLinks.clear();
-                        isOfflineArticleView = true;
-
-                        printBrowserHeader("Subscribed RSS Feeds Digest (" + std::to_string(subs.size()) + " feeds)", true, false);
-                        renderCombinedFeedDigest(items, "Subscribed Feeds - Latest Headlines", pageLinks, currentPageTitle, currentPageContent);
-
-                        std::cout << "\n";
-                        menuStartRow = static_cast<SHORT>(recordedLines.size() - 1);
-                        linkPage = 0;
-                        expandAllLinks = false;
-                        renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
-                        scrollToRow(articleStartRow);
-                        goto skip_feed_menu_redraw;
+                        nextUrl = "feeds://combined-digest";
+                        break;
                     }
                     else {
                         try {
@@ -2203,9 +2236,8 @@ int main() {
                 }
 
                 if (!nextUrl.empty()) break;
-                renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
+                renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
                 scrollToRow(menuStartRow);
-            skip_feed_menu_redraw:;
                 continue;
             }
             else if (choice == "n" || choice == "N") {
@@ -2227,15 +2259,16 @@ int main() {
                 std::string term = choice.substr(1);
                 if (!searchInPage(term, menuStartRow)) {
                     scrollToRow(menuStartRow);
-                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(promptRow + 1) });
+                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
                     std::cout << YELLOW << "  Not found (or end of page): " << term << "          " << RESET << std::flush;
                 }
+                writeMainPromptAtRow(g_promptRow, "", false);
                 continue;
             }
-            else if ((choice == "m" || choice == "M") && !inputUrl.empty() && !isOfflineArticleView) {
+            else if ((choice == "m" || choice == "M") && !inputUrl.empty() && !isOfflineArticleView && !isVirtualDigestUrl(inputUrl)) {
                 scrollToRow(menuStartRow);
-                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(promptRow + 1) });
-                std::cout << "  " << CYAN << "Bookmark Title (Enter for '" << currentPageTitle << "'): " << RESET << std::flush;
+                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                std::cout << "\033[J  " << CYAN << "Bookmark Title (Enter for '" << currentPageTitle << "'): " << RESET << std::flush;
                 std::string customTitle;
                 std::getline(std::cin, customTitle);
                 if (customTitle.empty()) customTitle = currentPageTitle;
@@ -2243,24 +2276,23 @@ int main() {
                 std::vector<std::string> existingCats = collectExistingCategories(loadBookmarks());
                 std::string customCat;
                 if (!promptAndConfirmCategory(existingCats, customCat)) {
-                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, promptRow });
-                    std::cout << GREEN << "  Select option > " << RESET << std::string(20, ' ') << std::flush;
-                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 18, promptRow });
+                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                    std::cout << "\033[J" << std::flush;
+                    writeMainPromptAtRow(g_promptRow, "", false);
                     continue;
                 }
 
                 saveBookmark(customCat, customTitle, inputUrl);
-                std::cout << "  " << GREEN << "Saved bookmark [" << customCat << "] " << customTitle << RESET << "\n";
-                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, promptRow });
-                std::cout << GREEN << "  Select option > " << RESET << std::string(20, ' ') << std::flush;
-                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 18, promptRow });
+                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                std::cout << "\033[J  " << GREEN << "Saved bookmark [" << customCat << "] " << customTitle << RESET << std::flush;
+                writeMainPromptAtRow(g_promptRow, "", false);
                 continue;
             }
             else if (choice == "k" || choice == "K") {
                 while (true) {
                     std::vector<BookmarkItem> bookmarks = loadBookmarks();
                     scrollToRow(menuStartRow);
-                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(promptRow + 1) });
+                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
                     std::cout << "\033[J\n" << CYAN << "  === BOOKMARK CATEGORIES ===\n" << RESET;
 
                     if (bookmarks.empty()) {
@@ -2318,7 +2350,7 @@ int main() {
                             }
                         }
 
-                        SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(promptRow + 1) });
+                        SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
                         std::cout << "\033[J\n" << CYAN << "  === BOOKMARKS: " << YELLOW << selectedCat << CYAN << " ===\n" << RESET;
 
                         for (size_t i = 0; i < matchingIndices.size(); ++i) {
@@ -2363,35 +2395,35 @@ int main() {
                 }
 
                 if (!nextUrl.empty()) break;
-                renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
+                renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
                 scrollToRow(menuStartRow);
                 continue;
             }
             else if ((choice == "s" || choice == "S") && !currentPageContent.empty()) {
                 scrollToRow(menuStartRow);
-                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(promptRow + 1) });
+                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                std::cout << "\033[J" << std::flush;
 
                 std::vector<std::string> existingCats = collectExistingCategories(loadSavedArticles());
                 std::string artCat;
                 if (!promptAndConfirmCategory(existingCats, artCat)) {
-                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, promptRow });
-                    std::cout << GREEN << "  Select option > " << RESET << std::string(20, ' ') << std::flush;
-                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 18, promptRow });
+                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                    std::cout << "\033[J" << std::flush;
+                    writeMainPromptAtRow(g_promptRow, "", false);
                     continue;
                 }
 
-                saveArticleToFile(artCat, currentPageTitle, inputUrl, currentPageContent);
-                std::cout << "  " << GREEN << "Saved article [" << artCat << "] " << currentPageTitle << RESET << "\n";
-                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, promptRow });
-                std::cout << GREEN << "  Select option > " << RESET << std::string(20, ' ') << std::flush;
-                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 18, promptRow });
+                saveArticleToFile(artCat, currentPageTitle, isVirtualDigestUrl(inputUrl) ? "" : inputUrl, currentPageContent);
+                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                std::cout << "\033[J  " << GREEN << "Saved article [" << artCat << "] " << currentPageTitle << RESET << std::flush;
+                writeMainPromptAtRow(g_promptRow, "", false);
                 continue;
             }
             else if (choice == "r" || choice == "R") {
                 while (true) {
                     std::vector<SavedArticle> articles = loadSavedArticles();
                     scrollToRow(menuStartRow);
-                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(promptRow + 1) });
+                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
                     std::cout << "\033[J\n" << CYAN << "  === SAVED ARTICLE CATEGORIES ===\n" << RESET;
 
                     if (articles.empty()) {
@@ -2406,12 +2438,20 @@ int main() {
 
                     for (size_t i = 0; i < categories.size(); ++i) {
                         int count = 0;
+                        int unreadCount = 0;
                         for (const auto& a : articles) {
                             std::string cat = a.category.empty() ? "General" : a.category;
-                            if (cat == categories[i]) count++;
+                            if (cat == categories[i]) {
+                                count++;
+                                if (!a.isRead) unreadCount++;
+                            }
                         }
                         std::cout << "  " << CYAN << "[" << (i + 1) << "] " << YELLOW << categories[i]
-                            << GRAY << " (" << count << ")\n" << RESET;
+                            << GRAY << " (" << count << " total";
+                        if (unreadCount > 0) {
+                            std::cout << ", " << YELLOW << unreadCount << " unread" << GRAY;
+                        }
+                        std::cout << ")\n" << RESET;
                     }
                     std::cout << "  " << CYAN << "[0] " << WHITE << "All Saved Articles"
                         << GRAY << " (" << articles.size() << ")\n" << RESET;
@@ -2449,12 +2489,18 @@ int main() {
                             }
                         }
 
-                        SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(promptRow + 1) });
+                        SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
                         std::cout << "\033[J\n" << CYAN << "  === ARTICLES: " << YELLOW << selectedCat << CYAN << " ===\n" << RESET;
 
                         for (size_t i = 0; i < matchingIndices.size(); ++i) {
                             const auto& a = articles[matchingIndices[i]];
-                            std::cout << "  " << CYAN << "[" << (i + 1) << "] " << WHITE << a.title << RESET << "\n";
+                            std::cout << "  " << CYAN << "[" << (i + 1) << "] ";
+                            if (a.isRead) {
+                                std::cout << GRAY << "[READ] " << a.title << RESET << "\n";
+                            }
+                            else {
+                                std::cout << YELLOW << BOLD << "[UNREAD] " << RESET << WHITE << a.title << RESET << "\n";
+                            }
                         }
 
                         std::cout << "\n  " << GREEN << "Enter # to read, e# to export .txt, d# to delete, [B] Back, or Enter to close > " << RESET << std::flush;
@@ -2498,6 +2544,11 @@ int main() {
                             int readNum = std::stoi(artCmd);
                             if (readNum >= 1 && readNum <= static_cast<int>(matchingIndices.size())) {
                                 size_t realIdx = matchingIndices[readNum - 1];
+                                if (!articles[realIdx].isRead) {
+                                    articles[realIdx].isRead = true;
+                                    rewriteSavedArticles(articles);
+                                }
+
                                 system("cls");
                                 resetRecordedScreen();
 
@@ -2522,10 +2573,10 @@ int main() {
                                 }
 
                                 std::cout << "\n";
-                                menuStartRow = static_cast<SHORT>(recordedLines.size() - 1);
+                                menuStartRow = static_cast<SHORT>(std::max<size_t>(0, recordedLines.size() - 1));
                                 linkPage = 0;
                                 expandAllLinks = false;
-                                renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
+                                renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
                                 scrollToRow(articleStartRow);
                                 goto skip_menu_redraw;
                             }
@@ -2535,16 +2586,16 @@ int main() {
                     break;
                 }
 
-                renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode);
+                renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
                 scrollToRow(menuStartRow);
             skip_menu_redraw:;
                 continue;
             }
             else if ((choice == "w" || choice == "W") && !currentPageContent.empty()) {
                 printArticleWithDialog(currentPageTitle, inputUrl, currentPageContent);
-                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, promptRow });
-                std::cout << GREEN << "  Select option > " << RESET << std::string(20, ' ') << std::flush;
-                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 18, promptRow });
+                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                std::cout << "\033[J" << std::flush;
+                writeMainPromptAtRow(g_promptRow, "", false);
                 continue;
             }
             else {
@@ -2552,33 +2603,37 @@ int main() {
                     int idx = std::stoi(choice);
                     if (idx >= 1 && idx <= static_cast<int>(pageLinks.size())) {
                         std::string selectedTitle = pageLinks[idx - 1].title;
-                        std::string selectedUrl = pageLinks[idx - 1].url;
+                        std::string selectedUrl = cleanUrlString(pageLinks[idx - 1].url);
 
                         scrollToRow(menuStartRow);
-                        SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(promptRow + 1) });
+                        SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
 
-                        std::cout << "  " << CYAN << "Navigate to: " << WHITE << BOLD << selectedTitle << RESET
+                        std::cout << "\033[J  " << CYAN << "Navigate to: " << WHITE << BOLD << selectedTitle << RESET
                             << "\n  " << GRAY << selectedUrl << RESET
                             << "\n  " << YELLOW << "Confirm? (y/n): " << RESET << std::flush;
 
                         int confirm = _getch();
                         if (confirm == 'y' || confirm == 'Y') {
+                            markFeedUrlsAsRead({ selectedUrl });
                             nextUrl = selectedUrl;
                             break;
                         }
                         else {
-                            std::cout << "\033[3A\r\033[J"
-                                << GREEN << "  Select option > " << RESET << std::flush;
+                            SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                            std::cout << "\033[J" << std::flush;
+                            writeMainPromptAtRow(g_promptRow, "", false);
                         }
                     }
                     else {
-                        SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(promptRow + 1) });
-                        std::cout << YELLOW << "  Invalid selection.                    " << RESET << std::flush;
+                        SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                        std::cout << "\033[J" << YELLOW << "  Invalid selection." << RESET << std::flush;
+                        writeMainPromptAtRow(g_promptRow, "", false);
                     }
                 }
                 catch (...) {
-                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(promptRow + 1) });
-                    std::cout << YELLOW << "  Invalid input.                        " << RESET << std::flush;
+                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                    std::cout << "\033[J" << YELLOW << "  Invalid input." << RESET << std::flush;
+                    writeMainPromptAtRow(g_promptRow, "", false);
                 }
             }
         }
