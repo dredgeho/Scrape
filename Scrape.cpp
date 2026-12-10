@@ -75,25 +75,6 @@ const std::string GRAY = "\033[38;2;130;137;151m";
 const std::string BG_BAR = "\033[48;2;40;44;52m";
 const std::string BG_CODE = "\033[48;2;30;33;39m";
 
-bool matchEntityAt(const std::string& s, size_t pos, const std::initializer_list<int>& chars, size_t& outLen) {
-    outLen = 0;
-    for (int ch : chars) {
-        if (pos + outLen >= s.size()) {
-            outLen = 0;
-            return false;
-        }
-        unsigned char a = static_cast<unsigned char>(s[pos + outLen]);
-        unsigned char b = static_cast<unsigned char>(ch);
-        if (a >= 'A' && a <= 'Z') a = static_cast<unsigned char>(a + ('a' - 'A'));
-        if (b >= 'A' && b <= 'Z') b = static_cast<unsigned char>(b + ('a' - 'A'));
-        if (a != b) {
-            outLen = 0;
-            return false;
-        }
-        ++outLen;
-    }
-    return true;
-}
 
 void initConsoleMode() {
     SetConsoleOutputCP(CP_UTF8);
@@ -827,6 +808,26 @@ void printBrowserHeader(const std::string& url, bool isSecure, bool readerMode =
     std::cout << CYAN << "╰" << border << "╯\n\n" << RESET;
 }
 
+bool matchEntityAt(const std::string& s, size_t pos, const std::initializer_list<int>& chars, size_t& outLen) {
+    outLen = 0;
+    for (int ch : chars) {
+        if (pos + outLen >= s.size()) {
+            outLen = 0;
+            return false;
+        }
+        unsigned char a = static_cast<unsigned char>(s[pos + outLen]);
+        unsigned char b = static_cast<unsigned char>(ch);
+        if (a >= 'A' && a <= 'Z') a = static_cast<unsigned char>(a + ('a' - 'A'));
+        if (b >= 'A' && b <= 'Z') b = static_cast<unsigned char>(b + ('a' - 'A'));
+        if (a != b) {
+            outLen = 0;
+            return false;
+        }
+        ++outLen;
+    }
+    return true;
+}
+
 // --- Quote-Aware HTML Tag Stripper & Entity Decoder ---
 std::string decodeHtmlEntities(const std::string& s) {
     std::string decoded;
@@ -1515,6 +1516,85 @@ void renderNavigationMenu(
     std::cout << GREEN << "  Select option > " << RESET << std::flush;
 }
 
+// Renames oldCategory to newCategory across any container whose elements have a .category member.
+// Returns the number of items updated.
+template <typename ItemContainer>
+size_t renameCategoryInItems(ItemContainer& items, const std::string& oldCategory, const std::string& newCategory) {
+    size_t updatedCount = 0;
+    for (auto& item : items) {
+        std::string currentCat = item.category.empty() ? "General" : item.category;
+        if (currentCat == oldCategory) {
+            item.category = newCategory;
+            ++updatedCount;
+        }
+    }
+    return updatedCount;
+}
+
+// Prompts the user to pick an existing category to rename, enter the new name
+// (reusing an existing category if matched case-insensitively), and confirm with Y/N.
+bool promptRenameCategory(
+    const std::vector<std::string>& existingCategories,
+    std::string& outOldCategory,
+    std::string& outNewCategory
+) {
+    if (existingCategories.empty()) {
+        std::cout << "  " << YELLOW << "No categories available to rename.\n" << RESET;
+        return false;
+    }
+
+    std::cout << "\n  " << CYAN << "Select category # to rename (or Enter to cancel) > " << RESET << std::flush;
+    std::string pickStr;
+    std::getline(std::cin, pickStr);
+    pickStr.erase(0, pickStr.find_first_not_of(" \t\r\n"));
+    if (!pickStr.empty()) pickStr.erase(pickStr.find_last_not_of(" \t\r\n") + 1);
+    if (pickStr.empty()) return false;
+
+    int catIdx = 0;
+    try {
+        catIdx = std::stoi(pickStr);
+    }
+    catch (...) {
+        std::cout << "  " << YELLOW << "Invalid selection.\n" << RESET;
+        return false;
+    }
+
+    if (catIdx < 1 || catIdx > static_cast<int>(existingCategories.size())) {
+        std::cout << "  " << YELLOW << "Category number out of range.\n" << RESET;
+        return false;
+    }
+
+    std::string sourceCat = existingCategories[catIdx - 1];
+
+    while (true) {
+        std::cout << "  " << CYAN << "New name for '" << YELLOW << sourceCat << CYAN << "' (or Enter to cancel): " << RESET << std::flush;
+        std::string rawNew;
+        std::getline(std::cin, rawNew);
+        rawNew.erase(0, rawNew.find_first_not_of(" \t\r\n"));
+        if (!rawNew.empty()) rawNew.erase(rawNew.find_last_not_of(" \t\r\n") + 1);
+        if (rawNew.empty()) return false;
+
+        std::string resolvedNew = matchExistingCategoryCaseInsensitive(rawNew, existingCategories);
+
+        std::cout << "  " << YELLOW << "Rename '" << sourceCat << "' -> '" << BOLD << resolvedNew << RESET << YELLOW << "'? (y/n): " << RESET << std::flush;
+        while (true) {
+            int key = _getch();
+            if (key == 'y' || key == 'Y') {
+                std::cout << static_cast<char>(key) << "\n";
+                outOldCategory = sourceCat;
+                outNewCategory = resolvedNew;
+                return true;
+            }
+            if (key == 'n' || key == 'N') {
+                std::cout << static_cast<char>(key) << "\n";
+                break;
+            }
+        }
+    }
+}
+
+
+
 int main() {
     initConsoleMode();
     CoutRecorder recorder(std::cout.rdbuf());
@@ -1893,10 +1973,131 @@ int main() {
                         std::cout << GRAY << "  No feeds subscribed yet.\n" << RESET;
                     }
 
-                    std::cout << "\n  " << GREEN << "[0] All Digest, [C] Digest by Category, # Open Feed, [+] Subscribe, d# Unsubscribe, [R] Mark All Read, or Enter > " << RESET << std::flush;
+                    std::cout << "\n  " << GREEN << "[0] All Digest, [C] Digest by Category, [RN] Rename Category, # Open Feed, [+] Subscribe, [A] Add URL, d# Unsubscribe, [R] Mark All Read, or Enter > " << RESET << std::flush;
                     std::string feedCmd;
                     std::getline(std::cin, feedCmd);
-                    if (feedCmd.empty()) break;
+                    feedCmd.erase(0, feedCmd.find_first_not_of(" \t\r\n"));
+                    if (!feedCmd.empty()) feedCmd.erase(feedCmd.find_last_not_of(" \t\r\n") + 1);
+
+                    if (feedCmd.empty()) {
+                        break;
+                    }
+                    else if (feedCmd == "rn" || feedCmd == "RN") {
+                        if (subs.empty()) {
+                            std::cout << "  " << YELLOW << "No feed subscriptions to rename categories for.\n" << RESET;
+                            std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << std::flush;
+                            std::string pauseLine;
+                            std::getline(std::cin, pauseLine);
+                            continue;
+                        }
+
+                        std::vector<std::string> feedCats = collectExistingCategories(subs);
+                        std::cout << "\n  " << CYAN << "Feed Categories:\n" << RESET;
+                        for (size_t i = 0; i < feedCats.size(); ++i) {
+                            std::cout << "  " << CYAN << "[" << (i + 1) << "] " << YELLOW << feedCats[i] << "\n" << RESET;
+                        }
+
+                        std::string oldCat, newCat;
+                        if (promptRenameCategory(feedCats, oldCat, newCat)) {
+                            size_t count = renameCategoryInItems(subs, oldCat, newCat);
+                            rewriteFeedSubscriptions(subs);
+                            {
+                                std::lock_guard<std::mutex> lock(g_feedMutex);
+                                renameCategoryInItems(g_cachedDigestItems, oldCat, newCat);
+                            }
+                            std::cout << "  " << GREEN << "Renamed feed category '" << oldCat << "' to '" << newCat << "' (" << count << " feed(s) updated).\n" << RESET;
+                            std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << std::flush;
+                            std::string pauseLine;
+                            std::getline(std::cin, pauseLine);
+                        }
+                        continue;
+                    }
+                    else if (feedCmd == "+") {
+                        std::string targetFeedUrl = "";
+                        std::string targetFeedTitle = currentPageTitle;
+
+                        if (currentPageIsFeed && !currentActiveUrl.empty()) {
+                            targetFeedUrl = currentActiveUrl;
+                        }
+                        else if (!discoveredFeedOnPage.empty()) {
+                            targetFeedUrl = discoveredFeedOnPage;
+                            targetFeedTitle = discoveredFeedOnPage;
+                        }
+
+                        if (targetFeedUrl.empty()) {
+                            std::cout << "  " << YELLOW << "No feed detected on this page. Use [A] to enter a feed URL.\n" << RESET;
+                            std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << std::flush;
+                            std::string pauseLine;
+                            std::getline(std::cin, pauseLine);
+                            continue;
+                        }
+
+                        std::cout << "  " << CYAN << "Feed Title (Enter for '" << targetFeedTitle << "'): " << RESET << std::flush;
+                        std::string customTitle;
+                        std::getline(std::cin, customTitle);
+                        customTitle.erase(0, customTitle.find_first_not_of(" \t\r\n"));
+                        if (!customTitle.empty()) customTitle.erase(customTitle.find_last_not_of(" \t\r\n") + 1);
+                        if (customTitle.empty()) customTitle = targetFeedTitle;
+
+                        std::vector<std::string> existingCats = collectExistingCategories(subs);
+                        std::string feedCat;
+                        if (!promptAndConfirmCategory(existingCats, feedCat)) {
+                            continue;
+                        }
+
+                        saveFeedSubscription(feedCat, customTitle, targetFeedUrl);
+                        std::cout << "  " << GREEN << "Subscribed to [" << feedCat << "] " << customTitle << "\n" << RESET;
+                        std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << std::flush;
+                        std::string pauseLine;
+                        std::getline(std::cin, pauseLine);
+                        continue;
+                    }
+                    else if (feedCmd == "a" || feedCmd == "A") {
+                        std::cout << "  " << CYAN << "Feed URL: " << RESET << std::flush;
+                        std::string newFeedUrl;
+                        std::getline(std::cin, newFeedUrl);
+                        newFeedUrl = cleanUrlString(newFeedUrl);
+                        if (newFeedUrl.empty()) continue;
+                        if (newFeedUrl.find("://") == std::string::npos) {
+                            newFeedUrl = "https://" + newFeedUrl;
+                        }
+
+                        std::cout << "  " << CYAN << "Feed Title (Enter to use URL): " << RESET << std::flush;
+                        std::string newFeedTitle;
+                        std::getline(std::cin, newFeedTitle);
+                        newFeedTitle.erase(0, newFeedTitle.find_first_not_of(" \t\r\n"));
+                        if (!newFeedTitle.empty()) newFeedTitle.erase(newFeedTitle.find_last_not_of(" \t\r\n") + 1);
+                        if (newFeedTitle.empty()) newFeedTitle = newFeedUrl;
+
+                        std::vector<std::string> existingCats = collectExistingCategories(subs);
+                        std::string feedCat;
+                        if (!promptAndConfirmCategory(existingCats, feedCat)) {
+                            continue;
+                        }
+
+                        saveFeedSubscription(feedCat, newFeedTitle, newFeedUrl);
+                        std::cout << "  " << GREEN << "Subscribed to [" << feedCat << "] " << newFeedTitle << "\n" << RESET;
+                        std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << std::flush;
+                        std::string pauseLine;
+                        std::getline(std::cin, pauseLine);
+                        continue;
+                    }
+                    else if (feedCmd.size() > 1 && (feedCmd[0] == 'd' || feedCmd[0] == 'D')) {
+                        try {
+                            int delIdx = std::stoi(feedCmd.substr(1));
+                            if (delIdx >= 1 && delIdx <= static_cast<int>(subs.size())) {
+                                std::cout << "  " << YELLOW << "Unsubscribe from '" << subs[delIdx - 1].title << "'? (y/n): " << RESET << std::flush;
+                                int c = _getch();
+                                std::cout << static_cast<char>(c) << "\n";
+                                if (c == 'y' || c == 'Y') {
+                                    subs.erase(subs.begin() + (delIdx - 1));
+                                    rewriteFeedSubscriptions(subs);
+                                }
+                            }
+                        }
+                        catch (...) {}
+                        continue;
+                    }
                     else if (feedCmd == "r" || feedCmd == "R") {
                         std::cout << "  " << CYAN << "Marking all current feed items as read..." << RESET << std::flush;
                         std::vector<AggregatedFeedItem> allItems = fetchAllSubscribedFeeds();
@@ -1910,11 +2111,7 @@ int main() {
                         continue;
                     }
                     else if ((feedCmd == "c" || feedCmd == "C") && !subs.empty()) {
-                        std::vector<std::string> cats;
-                        for (const auto& s : subs) {
-                            std::string c = s.category.empty() ? "General" : s.category;
-                            if (std::find(cats.begin(), cats.end(), c) == cats.end()) cats.push_back(c);
-                        }
+                        std::vector<std::string> cats = collectExistingCategories(subs);
                         std::cout << "\n  " << CYAN << "Feed Categories:\n" << RESET;
                         for (size_t i = 0; i < cats.size(); ++i) {
                             std::cout << "  " << CYAN << "[" << (i + 1) << "] " << YELLOW << cats[i] << "\n" << RESET;
@@ -1939,7 +2136,7 @@ int main() {
                                 pageLinks.clear();
                                 isOfflineArticleView = true;
 
-                                printBrowserHeader("Subscribed RSS Feeds — Category: " + chosenCat, true, false);
+                                printBrowserHeader("Subscribed RSS Feeds - Category: " + chosenCat, true, false);
                                 renderCombinedFeedDigest(items, "Category Digest: " + chosenCat, pageLinks, currentPageTitle, currentPageContent);
 
                                 std::cout << "\n";
@@ -1981,7 +2178,7 @@ int main() {
                         isOfflineArticleView = true;
 
                         printBrowserHeader("Subscribed RSS Feeds Digest (" + std::to_string(subs.size()) + " feeds)", true, false);
-                        renderCombinedFeedDigest(items, "Subscribed Feeds — Latest Headlines", pageLinks, currentPageTitle, currentPageContent);
+                        renderCombinedFeedDigest(items, "Subscribed Feeds - Latest Headlines", pageLinks, currentPageTitle, currentPageContent);
 
                         std::cout << "\n";
                         menuStartRow = static_cast<SHORT>(recordedLines.size() - 1);
@@ -2074,17 +2271,13 @@ int main() {
                         break;
                     }
 
-                    std::vector<std::string> categories;
-                    for (const auto& b : bookmarks) {
-                        if (std::find(categories.begin(), categories.end(), b.category) == categories.end()) {
-                            categories.push_back(b.category);
-                        }
-                    }
+                    std::vector<std::string> categories = collectExistingCategories(bookmarks);
 
                     for (size_t i = 0; i < categories.size(); ++i) {
                         int count = 0;
                         for (const auto& b : bookmarks) {
-                            if (b.category == categories[i]) count++;
+                            std::string bCat = b.category.empty() ? "General" : b.category;
+                            if (bCat == categories[i]) count++;
                         }
                         std::cout << "  " << CYAN << "[" << (i + 1) << "] " << YELLOW << categories[i]
                             << GRAY << " (" << count << ")\n" << RESET;
@@ -2092,10 +2285,25 @@ int main() {
                     std::cout << "  " << CYAN << "[0] " << WHITE << "All Bookmarks"
                         << GRAY << " (" << bookmarks.size() << ")\n" << RESET;
 
-                    std::cout << "\n  " << GREEN << "Select category # (or Enter to close) > " << RESET << std::flush;
+                    std::cout << "\n  " << GREEN << "Select category #, [RN] Rename Category (or Enter to close) > " << RESET << std::flush;
                     std::string catChoice;
                     std::getline(std::cin, catChoice);
+                    catChoice.erase(0, catChoice.find_first_not_of(" \t\r\n"));
+                    if (!catChoice.empty()) catChoice.erase(catChoice.find_last_not_of(" \t\r\n") + 1);
                     if (catChoice.empty()) break;
+
+                    if (catChoice == "rn" || catChoice == "RN") {
+                        std::string oldCat, newCat;
+                        if (promptRenameCategory(categories, oldCat, newCat)) {
+                            size_t count = renameCategoryInItems(bookmarks, oldCat, newCat);
+                            rewriteBookmarks(bookmarks);
+                            std::cout << "  " << GREEN << "Renamed '" << oldCat << "' to '" << newCat << "' (" << count << " bookmark(s) updated).\n" << RESET;
+                            std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << std::flush;
+                            std::string pauseLine;
+                            std::getline(std::cin, pauseLine);
+                        }
+                        continue;
+                    }
 
                     try {
                         int catIdx = std::stoi(catChoice);
@@ -2104,7 +2312,8 @@ int main() {
                         std::string selectedCat = (catIdx == 0) ? "All Bookmarks" : categories[catIdx - 1];
                         std::vector<size_t> matchingIndices;
                         for (size_t i = 0; i < bookmarks.size(); ++i) {
-                            if (catIdx == 0 || bookmarks[i].category == selectedCat) {
+                            std::string bCat = bookmarks[i].category.empty() ? "General" : bookmarks[i].category;
+                            if (catIdx == 0 || bCat == selectedCat) {
                                 matchingIndices.push_back(i);
                             }
                         }
@@ -2121,6 +2330,8 @@ int main() {
                         std::cout << "\n  " << GREEN << "Enter # to open, d# to delete, [B] Back, or Enter to close > " << RESET << std::flush;
                         std::string bmCmd;
                         std::getline(std::cin, bmCmd);
+                        bmCmd.erase(0, bmCmd.find_first_not_of(" \t\r\n"));
+                        if (!bmCmd.empty()) bmCmd.erase(bmCmd.find_last_not_of(" \t\r\n") + 1);
 
                         if (bmCmd == "b" || bmCmd == "B") {
                             continue;
@@ -2131,6 +2342,7 @@ int main() {
                                 size_t realIdx = matchingIndices[delNum - 1];
                                 std::cout << "  " << YELLOW << "Delete bookmark '" << bookmarks[realIdx].title << "'? (y/n): " << RESET << std::flush;
                                 int c = _getch();
+                                std::cout << static_cast<char>(c) << "\n";
                                 if (c == 'y' || c == 'Y') {
                                     bookmarks.erase(bookmarks.begin() + realIdx);
                                     rewriteBookmarks(bookmarks);
@@ -2190,18 +2402,13 @@ int main() {
                         break;
                     }
 
-                    std::vector<std::string> categories;
-                    for (const auto& a : articles) {
-                        std::string cat = a.category.empty() ? "General" : a.category;
-                        if (std::find(categories.begin(), categories.end(), cat) == categories.end()) {
-                            categories.push_back(cat);
-                        }
-                    }
+                    std::vector<std::string> categories = collectExistingCategories(articles);
 
                     for (size_t i = 0; i < categories.size(); ++i) {
                         int count = 0;
                         for (const auto& a : articles) {
-                            if ((a.category.empty() ? "General" : a.category) == categories[i]) count++;
+                            std::string cat = a.category.empty() ? "General" : a.category;
+                            if (cat == categories[i]) count++;
                         }
                         std::cout << "  " << CYAN << "[" << (i + 1) << "] " << YELLOW << categories[i]
                             << GRAY << " (" << count << ")\n" << RESET;
@@ -2209,10 +2416,25 @@ int main() {
                     std::cout << "  " << CYAN << "[0] " << WHITE << "All Saved Articles"
                         << GRAY << " (" << articles.size() << ")\n" << RESET;
 
-                    std::cout << "\n  " << GREEN << "Select category # (or Enter to close) > " << RESET << std::flush;
+                    std::cout << "\n  " << GREEN << "Select category #, [RN] Rename Category (or Enter to close) > " << RESET << std::flush;
                     std::string catChoice;
                     std::getline(std::cin, catChoice);
+                    catChoice.erase(0, catChoice.find_first_not_of(" \t\r\n"));
+                    if (!catChoice.empty()) catChoice.erase(catChoice.find_last_not_of(" \t\r\n") + 1);
                     if (catChoice.empty()) break;
+
+                    if (catChoice == "rn" || catChoice == "RN") {
+                        std::string oldCat, newCat;
+                        if (promptRenameCategory(categories, oldCat, newCat)) {
+                            size_t count = renameCategoryInItems(articles, oldCat, newCat);
+                            rewriteSavedArticles(articles);
+                            std::cout << "  " << GREEN << "Renamed '" << oldCat << "' to '" << newCat << "' (" << count << " article(s) updated).\n" << RESET;
+                            std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << std::flush;
+                            std::string pauseLine;
+                            std::getline(std::cin, pauseLine);
+                        }
+                        continue;
+                    }
 
                     try {
                         int catIdx = std::stoi(catChoice);
@@ -2238,6 +2460,8 @@ int main() {
                         std::cout << "\n  " << GREEN << "Enter # to read, e# to export .txt, d# to delete, [B] Back, or Enter to close > " << RESET << std::flush;
                         std::string artCmd;
                         std::getline(std::cin, artCmd);
+                        artCmd.erase(0, artCmd.find_first_not_of(" \t\r\n"));
+                        if (!artCmd.empty()) artCmd.erase(artCmd.find_last_not_of(" \t\r\n") + 1);
 
                         if (artCmd == "b" || artCmd == "B") {
                             continue;
@@ -2248,6 +2472,7 @@ int main() {
                                 size_t realIdx = matchingIndices[delNum - 1];
                                 std::cout << "  " << YELLOW << "Delete article '" << articles[realIdx].title << "'? (y/n): " << RESET << std::flush;
                                 int c = _getch();
+                                std::cout << static_cast<char>(c) << "\n";
                                 if (c == 'y' || c == 'Y') {
                                     articles.erase(articles.begin() + realIdx);
                                     rewriteSavedArticles(articles);
