@@ -59,6 +59,7 @@ struct ColorTheme {
     std::string green;
     std::string yellow;
     std::string white;
+    std::string inputText;
     std::string linkText;
     std::string gray;
     std::string bgScreen;
@@ -82,6 +83,7 @@ static const std::vector<ColorTheme> g_themes = {
         "\033[38;2;152;195;121m",
         "\033[38;2;229;192;123m",
         "\033[38;2;220;223;228m",
+        "\033[38;2;220;223;228m",
         "\033[38;2;129;212;250m",
         "\033[38;2;145;152;168m",
         "\033[48;2;24;27;33m",
@@ -94,8 +96,9 @@ static const std::vector<ColorTheme> g_themes = {
         "\033[38;2;29;78;216m",
         "\033[38;2;21;128;61m",
         "\033[38;2;180;83;9m",
-        "\033[38;2;17;24;39m",
-        "\033[38;2;109;40;217m",
+        "\033[38;2;0;0;0m",
+        "\033[38;2;0;0;0m",
+        "\033[38;2;0;0;0m",
         "\033[38;2;75;85;99m",
         "\033[48;2;255;255;255m",
         "\033[48;2;241;245;249m",
@@ -108,6 +111,7 @@ static const std::vector<ColorTheme> g_themes = {
         "\033[38;2;45;212;191m",
         "\033[38;2;253;224;71m",
         "\033[38;2;226;232;240m",
+        "\033[38;2;56;189;248m",
         "\033[38;2;103;232;249m",
         "\033[38;2;125;150;180m",
         "\033[48;2;15;25;43m",
@@ -121,6 +125,7 @@ static const std::vector<ColorTheme> g_themes = {
         "\033[38;2;184;187;38m",
         "\033[38;2;250;189;47m",
         "\033[38;2;242;224;184m",
+        "\033[38;2;250;189;47m",
         "\033[38;2;254;128;25m",
         "\033[38;2;179;156;126m",
         "\033[48;2;36;27;21m",
@@ -129,24 +134,26 @@ static const std::vector<ColorTheme> g_themes = {
     },
     {
         "Red Mode",
-        "\033[38;2;252;165;165m",
-        "\033[38;2;251;113;133m",
-        "\033[38;2;248;113;113m",
-        "\033[38;2;253;186;116m",
-        "\033[38;2;255;235;235m",
-        "\033[38;2;244;114;182m",
-        "\033[38;2;184;112;112m",
+        "\033[38;2;210;25;25m",
+        "\033[38;2;185;20;20m",
+        "\033[38;2;225;40;40m",
+        "\033[38;2;235;95;45m",
+        "\033[38;2;245;215;215m",
+        "\033[38;2;255;0;0m",
+        "\033[38;2;255;0;0m",
+        "\033[38;2;175;90;90m",
         "\033[48;2;34;12;14m",
         "\033[48;2;52;18;22m",
         "\033[48;2;42;14;18m"
     },
     {
         "Matrix",
-        "\033[38;2;128;255;158m",
+        "\033[38;2;0;255;0m",
         "\033[38;2;52;211;153m",
         "\033[38;2;0;255;65m",
         "\033[38;2;190;242;100m",
         "\033[38;2;167;243;208m",
+        "\033[38;2;0;255;0m",
         "\033[38;2;52;211;153m",
         "\033[38;2;56;142;82m",
         "\033[48;2;6;16;9m",
@@ -160,6 +167,7 @@ static const std::vector<ColorTheme> g_themes = {
         "\033[38;2;125;211;252m",
         "\033[38;2;254;240;138m",
         "\033[38;2;240;249;255m",
+        "\033[38;2;103;232;249m",
         "\033[38;2;165;243;252m",
         "\033[38;2;148;176;204m",
         "\033[48;2;14;27;46m",
@@ -169,10 +177,11 @@ static const std::vector<ColorTheme> g_themes = {
     {
         "Festive Evergreen & Crimson",
         "\033[38;2;134;239;172m",
-        "\033[38;2;252;165;165m",
+        "\033[38;2;220;38;38m",
         "\033[38;2;74;222;128m",
         "\033[38;2;253;224;71m",
         "\033[38;2;255;251;235m",
+        "\033[38;2;253;224;71m",
         "\033[38;2;254;240;138m",
         "\033[38;2;154;184;164m",
         "\033[48;2;16;34;25m",
@@ -186,7 +195,8 @@ static const std::vector<ColorTheme> g_themes = {
         "\033[38;2;250;204;21m",
         "\033[38;2;254;240;138m",
         "\033[38;2;255;191;36m",
-        "\033[38;2;103;232;249m",
+        "\033[38;2;255;191;36m",
+        "\033[38;2;123;58;0m",
         "\033[38;2;176;126;28m",
         "\033[48;2;26;18;6m",
         "\033[48;2;41;29;10m",
@@ -199,11 +209,26 @@ static const std::vector<ColorTheme> g_themes = {
         "\033[38;2;74;222;128m",
         "\033[38;2;163;230;53m",
         "\033[38;2;167;243;208m",
+        "\033[38;2;0;255;0m",
         "\033[38;2;110;231;183m",
         "\033[38;2;20;108;74m",
         "\033[48;2;5;17;13m",
         "\033[48;2;10;32;24m",
         "\033[48;2;7;24;18m"
+    },
+    {
+        "Console",
+        "\033[38;2;86;182;194m",
+        "\033[38;2;97;175;239m",
+        "\033[38;2;152;195;121m",
+        "\033[38;2;229;192;123m",
+        "\033[38;2;220;223;228m",
+        "\033[38;2;220;223;228m",
+        "\033[38;2;129;212;250m",
+        "\033[38;2;145;152;168m",
+        "\033[48;2;0;0;0m",
+        "\033[48;2;42;47;56m",
+        "\033[48;2;32;36;44m"
     }
 };
 
@@ -252,6 +277,7 @@ const std::string UNDER = "\033[4m";
 #define GREEN      (g_theme.green)
 #define YELLOW     (g_theme.yellow)
 #define WHITE      (g_theme.white)
+#define INPUT_TEXT (g_theme.inputText)
 #define LINK_TEXT  (g_theme.linkText)
 #define GRAY       (g_theme.gray)
 #define BG_BAR     (g_theme.bgBar)
@@ -335,15 +361,23 @@ void applyThemeAndBackground(int themeIdx, int bgIdx) {
 
     if (bg.isLightBg) {
         // Ensure body/secondary text has strong dark contrast on light backgrounds
-        g_theme.white = "\033[38;2;17;24;39m";
+        g_theme.white = "\033[38;2;0;0;0m";
         g_theme.gray = "\033[38;2;75;85;99m";
-        if (themeIdx != 1) {
-            g_theme.linkText = "\033[38;2;109;40;217m";
+        if (themeIdx == 1) {
+            g_theme.inputText = "\033[38;2;0;0;0m";
+            g_theme.linkText = "\033[38;2;0;0;0m";
+        }
+        else {
+            g_theme.inputText = "\033[38;2;0;0;0m";
+            if (themeIdx != 8) {
+                g_theme.linkText = "\033[38;2;109;40;217m";
+            }
         }
     }
     else if (themeIdx == 1) {
         // When Light Mode color theme is used on a dark background, use crisp light text
         g_theme.white = "\033[38;2;241;245;249m";
+        g_theme.inputText = "\033[38;2;241;245;249m";
         g_theme.gray = "\033[38;2;165;177;194m";
         g_theme.linkText = "\033[38;2;192;132;252m";
     }
@@ -364,6 +398,7 @@ void applyThemeByIndex(int idx) {
     else if (idx == 7) matchedBg = 11;
     else if (idx == 8) matchedBg = 12;
     else if (idx == 9) matchedBg = 13; // Binary Matrix
+    else if (idx == 10) matchedBg = 0; // Console -> Black background
     applyThemeAndBackground(idx, matchedBg);
 }
 
@@ -678,6 +713,7 @@ SessionState loadSessionState() {
         else if (state.themeIndex == 7) state.bgIndex = 11;
         else if (state.themeIndex == 8) state.bgIndex = 12;
         else if (state.themeIndex == 9) state.bgIndex = 13;
+        else if (state.themeIndex == 10) state.bgIndex = 0;
         else state.bgIndex = 3;
     }
     return state;
@@ -835,6 +871,14 @@ std::string matchExistingCategoryCaseInsensitive(const std::string& input, const
     return input;
 }
 
+std::string readLineThemed() {
+    std::cout << g_theme.bgScreen << INPUT_TEXT << std::flush;
+    std::string line;
+    std::getline(std::cin, line);
+    std::cout << RESET << g_theme.bgScreen;
+    return line;
+}
+
 bool promptAndConfirmCategory(const std::vector<std::string>& existingCategories, std::string& outCategory) {
     while (true) {
         std::string chosenCategory = "";
@@ -851,7 +895,7 @@ bool promptAndConfirmCategory(const std::vector<std::string>& existingCategories
         }
 
         std::string input;
-        std::getline(std::cin, input);
+        input = readLineThemed();
         input.erase(0, input.find_first_not_of(" \t\r\n"));
         if (!input.empty()) input.erase(input.find_last_not_of(" \t\r\n") + 1);
 
@@ -1846,7 +1890,7 @@ void writeMainPromptAtRow(SHORT row, const std::string& typedSoFar = "", bool up
     }
 
     SetConsoleCursorPosition(hOut, { 0, g_promptRow });
-    std::cout << "\r\033[2K" << g_theme.bgScreen << GREEN << "  Select option > " << RESET << g_theme.bgScreen << WHITE << typedSoFar << RESET << g_theme.bgScreen << std::flush;
+    std::cout << "\r\033[2K" << g_theme.bgScreen << GREEN << "  Select option > " << RESET << g_theme.bgScreen << INPUT_TEXT << typedSoFar << RESET << g_theme.bgScreen << std::flush;
 }
 
 // --- Paginated Links & Navigation Menu Renderer ---
@@ -1976,7 +2020,7 @@ bool promptRenameCategory(
 
     std::cout << "\n  " << CYAN << "Select category # to rename (or Enter to cancel) > " << RESET << g_theme.bgScreen << std::flush;
     std::string pickStr;
-    std::getline(std::cin, pickStr);
+    pickStr = readLineThemed();
     pickStr.erase(0, pickStr.find_first_not_of(" \t\r\n"));
     if (!pickStr.empty()) pickStr.erase(pickStr.find_last_not_of(" \t\r\n") + 1);
     if (pickStr.empty()) return false;
@@ -2000,7 +2044,7 @@ bool promptRenameCategory(
     while (true) {
         std::cout << "  " << CYAN << "New name for '" << YELLOW << sourceCat << CYAN << "' (or Enter to cancel): " << RESET << g_theme.bgScreen << std::flush;
         std::string rawNew;
-        std::getline(std::cin, rawNew);
+        rawNew = readLineThemed();
         rawNew.erase(0, rawNew.find_first_not_of(" \t\r\n"));
         if (!rawNew.empty()) rawNew.erase(rawNew.find_last_not_of(" \t\r\n") + 1);
         if (rawNew.empty()) return false;
@@ -2110,8 +2154,8 @@ int main() {
                 std::cout << CYAN << "\n+" << urlRule << CYAN << "+\n"
                     << "| " << WHITE << BOLD << "Enter Website or RSS URL" << RESET << g_theme.bgScreen << GRAY << " (or type 'exit' to quit)" << CYAN << "           |\n"
                     << "+" << urlRule << CYAN << "+\n" << RESET << g_theme.bgScreen
-                    << GREEN << "  > " << RESET << g_theme.bgScreen << std::flush;
-                std::getline(std::cin, inputUrl);
+                    << GREEN << "  > " << RESET << g_theme.bgScreen << INPUT_TEXT << std::flush;
+                inputUrl = readLineThemed();
                 inputUrl.erase(0, inputUrl.find_first_not_of(" \t\r\n"));
                 if (!inputUrl.empty()) inputUrl.erase(inputUrl.find_last_not_of(" \t\r\n") + 1);
                 if (inputUrl.empty()) continue;
@@ -2480,7 +2524,7 @@ int main() {
                 std::cout << "\n  " << GREEN << "Select theme # (or Enter to cancel) > " << RESET << g_theme.bgScreen << std::flush;
 
                 std::string pickStr;
-                std::getline(std::cin, pickStr);
+                pickStr = readLineThemed();
                 pickStr.erase(0, pickStr.find_first_not_of(" \t\r\n"));
                 if (!pickStr.empty()) pickStr.erase(pickStr.find_last_not_of(" \t\r\n") + 1);
 
@@ -2569,7 +2613,7 @@ int main() {
 
                     std::cout << "\n  " << GREEN << "[0] All Digest, [C] Digest by Category, [RN] Rename Category, # Open Feed, [+] Subscribe, [A] Add URL, d# Unsubscribe, [R] Mark All Read, or Enter > " << RESET << g_theme.bgScreen << std::flush;
                     std::string feedCmd;
-                    std::getline(std::cin, feedCmd);
+                    feedCmd = readLineThemed();
                     feedCmd.erase(0, feedCmd.find_first_not_of(" \t\r\n"));
                     if (!feedCmd.empty()) feedCmd.erase(feedCmd.find_last_not_of(" \t\r\n") + 1);
 
@@ -2581,7 +2625,7 @@ int main() {
                             std::cout << "  " << YELLOW << "No feed subscriptions to rename categories for.\n" << RESET << g_theme.bgScreen;
                             std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << g_theme.bgScreen << std::flush;
                             std::string pauseLine;
-                            std::getline(std::cin, pauseLine);
+                            pauseLine = readLineThemed();
                             continue;
                         }
 
@@ -2602,7 +2646,7 @@ int main() {
                             std::cout << "  " << GREEN << "Renamed feed category '" << oldCat << "' to '" << newCat << "' (" << count << " feed(s) updated).\n" << RESET << g_theme.bgScreen;
                             std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << g_theme.bgScreen << std::flush;
                             std::string pauseLine;
-                            std::getline(std::cin, pauseLine);
+                            pauseLine = readLineThemed();
                         }
                         continue;
                     }
@@ -2622,13 +2666,13 @@ int main() {
                             std::cout << "  " << YELLOW << "No feed detected on this page. Use [A] to enter a feed URL.\n" << RESET << g_theme.bgScreen;
                             std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << g_theme.bgScreen << std::flush;
                             std::string pauseLine;
-                            std::getline(std::cin, pauseLine);
+                            pauseLine = readLineThemed();
                             continue;
                         }
 
                         std::cout << "  " << CYAN << "Feed Title (Enter for '" << targetFeedTitle << "'): " << RESET << g_theme.bgScreen << std::flush;
                         std::string customTitle;
-                        std::getline(std::cin, customTitle);
+                        customTitle = readLineThemed();
                         customTitle.erase(0, customTitle.find_first_not_of(" \t\r\n"));
                         if (!customTitle.empty()) customTitle.erase(customTitle.find_last_not_of(" \t\r\n") + 1);
                         if (customTitle.empty()) customTitle = targetFeedTitle;
@@ -2643,13 +2687,13 @@ int main() {
                         std::cout << "  " << GREEN << "Subscribed to [" << feedCat << "] " << customTitle << "\n" << RESET << g_theme.bgScreen;
                         std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << g_theme.bgScreen << std::flush;
                         std::string pauseLine;
-                        std::getline(std::cin, pauseLine);
+                        pauseLine = readLineThemed();
                         continue;
                     }
                     else if (feedCmd == "a" || feedCmd == "A") {
                         std::cout << "  " << CYAN << "Feed URL: " << RESET << g_theme.bgScreen << std::flush;
                         std::string newFeedUrl;
-                        std::getline(std::cin, newFeedUrl);
+                        newFeedUrl = readLineThemed();
                         newFeedUrl = cleanUrlString(newFeedUrl);
                         if (newFeedUrl.empty()) continue;
                         if (newFeedUrl.find("://") == std::string::npos) {
@@ -2658,7 +2702,7 @@ int main() {
 
                         std::cout << "  " << CYAN << "Feed Title (Enter to use URL): " << RESET << g_theme.bgScreen << std::flush;
                         std::string newFeedTitle;
-                        std::getline(std::cin, newFeedTitle);
+                        newFeedTitle = readLineThemed();
                         newFeedTitle.erase(0, newFeedTitle.find_first_not_of(" \t\r\n"));
                         if (!newFeedTitle.empty()) newFeedTitle.erase(newFeedTitle.find_last_not_of(" \t\r\n") + 1);
                         if (newFeedTitle.empty()) newFeedTitle = newFeedUrl;
@@ -2673,7 +2717,7 @@ int main() {
                         std::cout << "  " << GREEN << "Subscribed to [" << feedCat << "] " << newFeedTitle << "\n" << RESET << g_theme.bgScreen;
                         std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << g_theme.bgScreen << std::flush;
                         std::string pauseLine;
-                        std::getline(std::cin, pauseLine);
+                        pauseLine = readLineThemed();
                         continue;
                     }
                     else if (feedCmd.size() > 1 && (feedCmd[0] == 'd' || feedCmd[0] == 'D')) {
@@ -2713,7 +2757,7 @@ int main() {
                         }
                         std::cout << "  " << GREEN << "Select category # > " << RESET << g_theme.bgScreen << std::flush;
                         std::string catPick;
-                        std::getline(std::cin, catPick);
+                        catPick = readLineThemed();
                         try {
                             int cIdx = std::stoi(catPick);
                             if (cIdx >= 1 && cIdx <= static_cast<int>(cats.size())) {
@@ -2777,7 +2821,7 @@ int main() {
                 SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
                 std::cout << g_theme.bgScreen << "\033[J  " << CYAN << "Bookmark Title (Enter for '" << currentPageTitle << "'): " << RESET << g_theme.bgScreen << std::flush;
                 std::string customTitle;
-                std::getline(std::cin, customTitle);
+                customTitle = readLineThemed();
                 if (customTitle.empty()) customTitle = currentPageTitle;
 
                 std::vector<std::string> existingCats = collectExistingCategories(loadBookmarks());
@@ -2806,7 +2850,7 @@ int main() {
                         std::cout << GRAY << "  No bookmarks saved yet.\n" << RESET << g_theme.bgScreen
                             << "\n  " << GREEN << "Press Enter to close > " << RESET << g_theme.bgScreen << std::flush;
                         std::string dummy;
-                        std::getline(std::cin, dummy);
+                        dummy = readLineThemed();
                         break;
                     }
 
@@ -2826,7 +2870,7 @@ int main() {
 
                     std::cout << "\n  " << GREEN << "Select category #, [RN] Rename Category (or Enter to close) > " << RESET << g_theme.bgScreen << std::flush;
                     std::string catChoice;
-                    std::getline(std::cin, catChoice);
+                    catChoice = readLineThemed();
                     catChoice.erase(0, catChoice.find_first_not_of(" \t\r\n"));
                     if (!catChoice.empty()) catChoice.erase(catChoice.find_last_not_of(" \t\r\n") + 1);
                     if (catChoice.empty()) break;
@@ -2839,7 +2883,7 @@ int main() {
                             std::cout << "  " << GREEN << "Renamed '" << oldCat << "' to '" << newCat << "' (" << count << " bookmark(s) updated).\n" << RESET << g_theme.bgScreen;
                             std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << g_theme.bgScreen << std::flush;
                             std::string pauseLine;
-                            std::getline(std::cin, pauseLine);
+                            pauseLine = readLineThemed();
                         }
                         continue;
                     }
@@ -2868,7 +2912,7 @@ int main() {
 
                         std::cout << "\n  " << GREEN << "Enter # to open, d# to delete, [B] Back, or Enter to close > " << RESET << g_theme.bgScreen << std::flush;
                         std::string bmCmd;
-                        std::getline(std::cin, bmCmd);
+                        bmCmd = readLineThemed();
                         bmCmd.erase(0, bmCmd.find_first_not_of(" \t\r\n"));
                         if (!bmCmd.empty()) bmCmd.erase(bmCmd.find_last_not_of(" \t\r\n") + 1);
 
@@ -2937,7 +2981,7 @@ int main() {
                         std::cout << GRAY << "  No saved articles found.\n" << RESET << g_theme.bgScreen
                             << "\n  " << GREEN << "Press Enter to close > " << RESET << g_theme.bgScreen << std::flush;
                         std::string dummy;
-                        std::getline(std::cin, dummy);
+                        dummy = readLineThemed();
                         break;
                     }
 
@@ -2965,7 +3009,7 @@ int main() {
 
                     std::cout << "\n  " << GREEN << "Select category #, [RN] Rename Category (or Enter to close) > " << RESET << g_theme.bgScreen << std::flush;
                     std::string catChoice;
-                    std::getline(std::cin, catChoice);
+                    catChoice = readLineThemed();
                     catChoice.erase(0, catChoice.find_first_not_of(" \t\r\n"));
                     if (!catChoice.empty()) catChoice.erase(catChoice.find_last_not_of(" \t\r\n") + 1);
                     if (catChoice.empty()) break;
@@ -2978,7 +3022,7 @@ int main() {
                             std::cout << "  " << GREEN << "Renamed '" << oldCat << "' to '" << newCat << "' (" << count << " article(s) updated).\n" << RESET << g_theme.bgScreen;
                             std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << g_theme.bgScreen << std::flush;
                             std::string pauseLine;
-                            std::getline(std::cin, pauseLine);
+                            pauseLine = readLineThemed();
                         }
                         continue;
                     }
@@ -3012,7 +3056,7 @@ int main() {
 
                         std::cout << "\n  " << GREEN << "Enter # to read, e# to export .txt, d# to delete, [B] Back, or Enter to close > " << RESET << g_theme.bgScreen << std::flush;
                         std::string artCmd;
-                        std::getline(std::cin, artCmd);
+                        artCmd = readLineThemed();
                         artCmd.erase(0, artCmd.find_first_not_of(" \t\r\n"));
                         if (!artCmd.empty()) artCmd.erase(artCmd.find_last_not_of(" \t\r\n") + 1);
 
