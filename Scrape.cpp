@@ -4,7 +4,10 @@
 #include <curl/curl.h>
 #include <sstream>
 #include <regex>
+#define NOMINMAX
 #include <windows.h>
+#undef min
+#undef max
 #include <commdlg.h>
 #include <vector>
 #include <algorithm>
@@ -15,6 +18,7 @@
 #include <chrono>
 #include <set>
 #include <initializer_list>
+#include <cstring>
 
 #pragma comment(lib, "comdlg32.lib")
 
@@ -148,13 +152,13 @@ static const std::vector<ColorTheme> g_themes = {
     },
     {
         "Matrix",
-        "\033[38;2;0;255;0m",
+        "\033[38;2;0;128;0m",
         "\033[38;2;52;211;153m",
         "\033[38;2;0;255;65m",
         "\033[38;2;190;242;100m",
+        "\033[38;2;52;211;153m",
         "\033[38;2;167;243;208m",
         "\033[38;2;0;255;0m",
-        "\033[38;2;52;211;153m",
         "\033[38;2;56;142;82m",
         "\033[48;2;6;16;9m",
         "\033[48;2;13;33;18m",
@@ -488,7 +492,10 @@ void scrollToRow(SHORT targetRow = 0) {
         if (targetRow + windowHeight > csbi.dwSize.Y) {
             targetRow = std::max<SHORT>(0, csbi.dwSize.Y - windowHeight);
         }
-        SetConsoleCursorPosition(hOut, { 0, targetRow });
+
+        SHORT parkRow = (g_promptRow > 0 && g_promptRow < csbi.dwSize.Y) ? g_promptRow : targetRow;
+        SetConsoleCursorPosition(hOut, { 0, parkRow });
+
         SMALL_RECT windowRect = { 0, targetRow, csbi.srWindow.Right, static_cast<SHORT>(targetRow + windowHeight) };
         SetConsoleWindowInfo(hOut, TRUE, &windowRect);
     }
@@ -1249,20 +1256,96 @@ void printCodeBox(const std::string& codeText) {
     std::cout << "  " << CYAN << botBorder << CYAN << "\n\n" << RESET << g_theme.bgScreen;
 }
 
+int getConsoleLineWidth() {
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    CONSOLE_SCREEN_BUFFER_INFO csbi;
+    if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+        int winWidth = csbi.srWindow.Right - csbi.srWindow.Left + 1;
+        int bufWidth = csbi.dwSize.X;
+        int usable = std::min(winWidth > 0 ? winWidth : bufWidth, bufWidth > 0 ? bufWidth : winWidth);
+        if (usable >= 40) return usable - 1;
+    }
+    return 96;
+}
+
+std::string truncateWithEllipsis(const std::string& text, size_t maxLen) {
+    if (text.length() <= maxLen) return text;
+    if (maxLen <= 3) return text.substr(0, maxLen);
+    return text.substr(0, maxLen - 3) + "...";
+}
+
+void copyTextToClipboardWin32(const std::string& text) {
+    if (text.empty() || !OpenClipboard(nullptr)) return;
+    EmptyClipboard();
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, text.size() + 1);
+    if (hMem) {
+        char* dst = static_cast<char*>(GlobalLock(hMem));
+        if (dst) {
+            std::memcpy(dst, text.c_str(), text.size() + 1);
+            GlobalUnlock(hMem);
+            SetClipboardData(CF_TEXT, hMem);
+        }
+        else {
+            GlobalFree(hMem);
+        }
+    }
+    CloseClipboard();
+}
+
+size_t visibleColumnsAnsi(const std::string& s) {
+    size_t cols = 0;
+    bool inEsc = false;
+    for (size_t i = 0; i < s.size(); ++i) {
+        unsigned char uc = static_cast<unsigned char>(s[i]);
+        if (uc == '\033') {
+            inEsc = true;
+        }
+        else if (inEsc) {
+            if ((uc >= 'A' && uc <= 'Z') || (uc >= 'a' && uc <= 'z')) {
+                inEsc = false;
+            }
+        }
+        else if ((uc & 0xC0) != 0x80) {
+            ++cols;
+        }
+    }
+    return cols;
+}
+
 void printBrowserHeader(const std::string& url, bool isSecure, bool readerMode = false) {
     printBinaryMatrixStrip();
-    std::string badge = readerMode ? "  [READER MODE]" : "";
-    int innerWidth = std::max<int>(92, static_cast<int>(url.length() + badge.length()) + 8);
-    std::string border = isFestiveTheme() ? buildFestiveStrandString(innerWidth, false) : std::string(innerWidth, '-');
-    std::string icon = isSecure ? (GREEN + " [HTTPS] ") : (YELLOW + " [HTTP] ");
 
-    std::cout << CYAN << "╭" << border << CYAN << "╮\n" << RESET << g_theme.bgScreen;
-    std::cout << CYAN << "│ " << RESET << BG_BAR << icon << WHITE << BOLD << url
-        << GREEN << BOLD << badge << RESET;
-    int padding = (innerWidth - 6) - static_cast<int>(url.length() + badge.length());
-    if (padding > 0) std::cout << BG_BAR << std::string(padding, ' ') << RESET;
-    std::cout << g_theme.bgScreen << CYAN << " │\n" << RESET << g_theme.bgScreen;
-    std::cout << CYAN << "╰" << border << CYAN << "╯\n\n" << RESET << g_theme.bgScreen;
+    const std::string badge = readerMode ? " [READER]" : "";
+    const std::string iconPlain = isSecure ? " [HTTPS] " : " [HTTP] ";
+    const std::string iconStyled = isSecure ? (GREEN + iconPlain) : (YELLOW + iconPlain);
+
+    int maxAllowedWidth = std::max(44, std::min(96, getConsoleLineWidth() - 2));
+    int innerWidth = maxAllowedWidth - 2;
+
+    std::string border = isFestiveTheme()
+        ? buildFestiveStrandString(static_cast<size_t>(innerWidth), false)
+        : std::string(static_cast<size_t>(innerWidth), '-');
+
+    // Match middle line width ("│ " + innerSpan + " │") to top/bottom ("╭" + border + "╮")
+    int borderCols = static_cast<int>(visibleColumnsAnsi(border));
+    int innerSpan = std::max(10, borderCols - 2);
+
+    int fixedCols = static_cast<int>(iconPlain.length() + badge.length());
+    int maxUrlCols = std::max(4, innerSpan - fixedCols);
+    std::string displayUrl = truncateWithEllipsis(url, static_cast<size_t>(maxUrlCols));
+
+    int usedInnerCols = static_cast<int>(iconPlain.length() + displayUrl.length() + badge.length());
+    int rightPad = std::max(0, innerSpan - usedInnerCols);
+
+    std::cout << "  " << CYAN << "╭" << border << CYAN << "╮\n" << RESET << g_theme.bgScreen;
+    std::cout << "  " << CYAN << "│ " << BG_BAR
+        << iconStyled
+        << WHITE << BOLD << displayUrl
+        << GREEN << BOLD << badge
+        << std::string(static_cast<size_t>(rightPad), ' ')
+        << RESET << g_theme.bgScreen
+        << CYAN << " │\n" << RESET << g_theme.bgScreen;
+    std::cout << "  " << CYAN << "╰" << border << CYAN << "╯\n\n" << RESET << g_theme.bgScreen;
 }
 
 bool matchEntityAt(const std::string& s, size_t pos, const std::initializer_list<int>& chars, size_t& outLen) {
@@ -1859,7 +1942,6 @@ void parseHtmlPage(std::string html, const std::string& baseUrl, std::vector<Lin
         if (line.empty() || isFrameworkJunkLine(line)) continue;
 
         if (line == "[[ARTICLE_BODY_START]]") {
-            articleStartRow = static_cast<SHORT>(recordedLines.size() - 1);
             continue;
         }
 
@@ -1982,7 +2064,8 @@ void renderNavigationMenu(
         << CYAN << "[G]" << WHITE << " BG: " << YELLOW << activeBgName << RESET << g_theme.bgScreen << "\n"
         << "  " << GREEN << "[S]" << WHITE << " Save   "
         << GREEN << "[R]" << WHITE << " Saved   "
-        << GREEN << "[N]" << WHITE << " URL   "
+        << GREEN << "[N]" << WHITE << " New URL   "
+        << CYAN << "[U]" << WHITE << " Full URL   "
         << YELLOW << "[X]" << WHITE << " Exit\n"
         << GRAY << "  (Up/Down/PgUp/PgDn to scroll)\n\n" << RESET << g_theme.bgScreen;
 
@@ -2353,7 +2436,8 @@ int main() {
                     scrollToRow(menuStartRow);
                 }
                 else if (choice.empty() && (ch == 'a' || ch == 'A')) {
-                    scrollToRow(articleStartRow);
+                    SHORT topWithSpace = (articleStartRow > 0) ? static_cast<SHORT>(articleStartRow - 1) : 0;
+                    scrollToRow(topWithSpace);
                 }
                 else if (choice.empty() && (ch == 't' || ch == 'T')) {
                     scrollToRow(0);
@@ -2497,6 +2581,21 @@ int main() {
 
             if (choice == "resume" || choice == "toggle_reader" || choice == "toggle_bg") {
                 break;
+            }
+            else if (choice == "u" || choice == "U") {
+                scrollToRow(menuStartRow);
+                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                std::cout << g_theme.bgScreen << "\033[J";
+                if (currentActiveUrl.empty()) {
+                    std::cout << "  " << YELLOW << "No active URL on this screen." << RESET << g_theme.bgScreen << std::flush;
+                }
+                else {
+                    copyTextToClipboardWin32(currentActiveUrl);
+                    std::cout << "  " << CYAN << "Full URL (copied to clipboard):\n"
+                        << "  " << WHITE << BOLD << currentActiveUrl << RESET << g_theme.bgScreen << std::flush;
+                }
+                writeMainPromptAtRow(g_promptRow, "", false);
+                continue;
             }
             else if (choice == "theme") {
                 scrollToRow(menuStartRow);
