@@ -59,6 +59,7 @@ struct ColorTheme {
     std::string green;
     std::string yellow;
     std::string white;
+    std::string linkText;
     std::string gray;
     std::string bgScreen;
     std::string bgBar;
@@ -81,6 +82,7 @@ static const std::vector<ColorTheme> g_themes = {
         "\033[38;2;152;195;121m",
         "\033[38;2;229;192;123m",
         "\033[38;2;220;223;228m",
+        "\033[38;2;129;212;250m",
         "\033[38;2;145;152;168m",
         "\033[48;2;24;27;33m",
         "\033[48;2;42;47;56m",
@@ -93,6 +95,7 @@ static const std::vector<ColorTheme> g_themes = {
         "\033[38;2;21;128;61m",
         "\033[38;2;180;83;9m",
         "\033[38;2;17;24;39m",
+        "\033[38;2;109;40;217m",
         "\033[38;2;75;85;99m",
         "\033[48;2;255;255;255m",
         "\033[48;2;241;245;249m",
@@ -105,6 +108,7 @@ static const std::vector<ColorTheme> g_themes = {
         "\033[38;2;45;212;191m",
         "\033[38;2;253;224;71m",
         "\033[38;2;226;232;240m",
+        "\033[38;2;103;232;249m",
         "\033[38;2;125;150;180m",
         "\033[48;2;15;25;43m",
         "\033[48;2;24;39;66m",
@@ -117,6 +121,7 @@ static const std::vector<ColorTheme> g_themes = {
         "\033[38;2;184;187;38m",
         "\033[38;2;250;189;47m",
         "\033[38;2;242;224;184m",
+        "\033[38;2;254;128;25m",
         "\033[38;2;179;156;126m",
         "\033[48;2;36;27;21m",
         "\033[48;2;52;39;30m",
@@ -129,6 +134,7 @@ static const std::vector<ColorTheme> g_themes = {
         "\033[38;2;248;113;113m",
         "\033[38;2;253;186;116m",
         "\033[38;2;255;235;235m",
+        "\033[38;2;244;114;182m",
         "\033[38;2;184;112;112m",
         "\033[48;2;34;12;14m",
         "\033[48;2;52;18;22m",
@@ -141,6 +147,7 @@ static const std::vector<ColorTheme> g_themes = {
         "\033[38;2;0;255;65m",
         "\033[38;2;190;242;100m",
         "\033[38;2;167;243;208m",
+        "\033[38;2;52;211;153m",
         "\033[38;2;56;142;82m",
         "\033[48;2;6;16;9m",
         "\033[48;2;13;33;18m",
@@ -153,6 +160,7 @@ static const std::vector<ColorTheme> g_themes = {
         "\033[38;2;125;211;252m",
         "\033[38;2;254;240;138m",
         "\033[38;2;240;249;255m",
+        "\033[38;2;165;243;252m",
         "\033[38;2;148;176;204m",
         "\033[48;2;14;27;46m",
         "\033[48;2;23;42;68m",
@@ -165,6 +173,7 @@ static const std::vector<ColorTheme> g_themes = {
         "\033[38;2;74;222;128m",
         "\033[38;2;253;224;71m",
         "\033[38;2;255;251;235m",
+        "\033[38;2;254;240;138m",
         "\033[38;2;154;184;164m",
         "\033[48;2;16;34;25m",
         "\033[48;2;28;52;39m",
@@ -177,27 +186,42 @@ static const std::vector<ColorTheme> g_themes = {
         "\033[38;2;250;204;21m",
         "\033[38;2;254;240;138m",
         "\033[38;2;255;191;36m",
+        "\033[38;2;103;232;249m",
         "\033[38;2;176;126;28m",
         "\033[48;2;26;18;6m",
         "\033[48;2;41;29;10m",
         "\033[48;2;33;23;8m"
+    },
+    {
+        "Binary Matrix",
+        "\033[38;2;45;212;191m",
+        "\033[38;2;16;185;129m",
+        "\033[38;2;74;222;128m",
+        "\033[38;2;163;230;53m",
+        "\033[38;2;167;243;208m",
+        "\033[38;2;110;231;183m",
+        "\033[38;2;20;108;74m",
+        "\033[48;2;5;17;13m",
+        "\033[48;2;10;32;24m",
+        "\033[48;2;7;24;18m"
     }
 };
 
 static const std::vector<BackgroundPreset> g_backgrounds = {
-    { "Black",        "\033[48;2;0;0;0m",    "\033[48;2;20;20;24m",  "\033[48;2;12;12;15m",  false },
-    { "Dark Grey",    "\033[48;2;45;48;54m",  "\033[48;2;62;66;74m",  "\033[48;2;53;57;64m",  false },
-    { "White",        "\033[48;2;255;255;255m","\033[48;2;241;245;249m","\033[48;2;248;250;252m",true  },
-    { "Classic Dark", "\033[48;2;24;27;33m",  "\033[48;2;42;47;56m",  "\033[48;2;32;36;44m",  false },
-    { "Slate Light",  "\033[48;2;241;245;249m","\033[48;2;226;232;240m","\033[48;2;248;250;252m",true  },
-    { "Paper Light",  "\033[48;2;248;250;252m","\033[48;2;241;245;249m","\033[48;2;255;255;255m",true  },
-    { "Ocean Blue",   "\033[48;2;15;25;43m",  "\033[48;2;24;39;66m",  "\033[48;2;19;32;55m",  false },
-    { "Gruvbox Warm", "\033[48;2;36;27;21m",  "\033[48;2;52;39;30m",  "\033[48;2;43;32;25m",  false },
-    { "Red Mode",     "\033[48;2;34;12;14m",  "\033[48;2;52;18;22m",  "\033[48;2;42;14;18m",  false },
-    { "Matrix",       "\033[48;2;6;16;9m",   "\033[48;2;13;33;18m",  "\033[48;2;9;24;13m",   false },
-    { "Winter Frost", "\033[48;2;14;27;46m",  "\033[48;2;23;42;68m",  "\033[48;2;18;34;56m",  false },
-    { "Festive Pine", "\033[48;2;16;34;25m",  "\033[48;2;28;52;39m",  "\033[48;2;22;42;31m",  false },
-    { "Retro Amber",  "\033[48;2;26;18;6m",   "\033[48;2;41;29;10m",  "\033[48;2;33;23;8m",   false }
+    { "Black",         "\033[48;2;0;0;0m",     "\033[48;2;20;20;24m",  "\033[48;2;12;12;15m",  false },
+    { "Dark Grey",     "\033[48;2;45;48;54m",  "\033[48;2;62;66;74m",  "\033[48;2;53;57;64m",  false },
+    { "White",         "\033[48;2;255;255;255m","\033[48;2;241;245;249m","\033[48;2;248;250;252m",true  },
+    { "Classic Dark",  "\033[48;2;24;27;33m",  "\033[48;2;42;47;56m",  "\033[48;2;32;36;44m",  false },
+    { "Slate Light",   "\033[48;2;241;245;249m","\033[48;2;226;232;240m","\033[48;2;248;250;252m",true  },
+    { "Warm Sand",     "\033[48;2;245;239;230m","\033[48;2;234;224;210m","\033[48;2;239;231;220m",true  },
+    { "Ocean Blue",    "\033[48;2;15;25;43m",  "\033[48;2;24;39;66m",  "\033[48;2;19;32;55m",  false },
+    { "Gruvbox Warm",  "\033[48;2;36;27;21m",  "\033[48;2;52;39;30m",  "\033[48;2;43;32;25m",  false },
+    { "Red Mode",      "\033[48;2;34;12;14m",  "\033[48;2;52;18;22m",  "\033[48;2;42;14;18m",  false },
+    { "Matrix",        "\033[48;2;6;16;9m",   "\033[48;2;13;33;18m",  "\033[48;2;9;24;13m",   false },
+    { "Winter Frost",  "\033[48;2;14;27;46m",  "\033[48;2;23;42;68m",  "\033[48;2;18;34;56m",  false },
+    { "Festive Pine",  "\033[48;2;16;34;25m",  "\033[48;2;28;52;39m",  "\033[48;2;22;42;31m",  false },
+    { "Retro Amber",   "\033[48;2;26;18;6m",   "\033[48;2;41;29;10m",  "\033[48;2;33;23;8m",   false },
+    { "Binary Matrix", "\033[48;2;5;17;13m",  "\033[48;2;10;32;24m",  "\033[48;2;7;24;18m",   false }
 };
 
 int g_activeThemeIndex = 0;
@@ -223,14 +247,15 @@ const std::string DIM = "\033[2m";
 const std::string ITALIC = "\033[3m";
 const std::string UNDER = "\033[4m";
 
-#define CYAN     (g_theme.cyan)
-#define BLUE     (g_theme.blue)
-#define GREEN    (g_theme.green)
-#define YELLOW   (g_theme.yellow)
-#define WHITE    (g_theme.white)
-#define GRAY     (g_theme.gray)
-#define BG_BAR   (g_theme.bgBar)
-#define BG_CODE  (g_theme.bgCode)
+#define CYAN       (g_theme.cyan)
+#define BLUE       (g_theme.blue)
+#define GREEN      (g_theme.green)
+#define YELLOW     (g_theme.yellow)
+#define WHITE      (g_theme.white)
+#define LINK_TEXT  (g_theme.linkText)
+#define GRAY       (g_theme.gray)
+#define BG_BAR     (g_theme.bgBar)
+#define BG_CODE    (g_theme.bgCode)
 
 std::string activeScreenBg() {
     return g_theme.bgScreen;
@@ -241,6 +266,18 @@ bool isCurrentBackgroundLight() {
         return g_backgrounds[g_activeBgIndex].isLightBg;
     }
     return g_activeThemeIndex == 1;
+}
+
+bool isBinaryMatrixActive() {
+    return g_activeThemeIndex == 9 || g_activeBgIndex == 13;
+}
+
+void printBinaryMatrixStrip() {
+    if (!isBinaryMatrixActive()) return;
+    static const std::string stream1 = "010101 00 1101100001  0110 0101000001 10110  01110110 1101000101 010110";
+    static const std::string stream2 = "11011000011010 111100101 01010100 001101011 100101101 01101001 11010110";
+    std::cout << "  " << GREEN << DIM << stream1 << RESET << g_theme.bgScreen << "\n"
+        << "  " << CYAN << DIM << stream2 << RESET << g_theme.bgScreen << "\n\n";
 }
 
 std::string readablePrimaryTextForCurrentBg() {
@@ -262,7 +299,7 @@ void syncWindowsConsoleDefaultAttributes() {
     else if (g_activeThemeIndex == 4 || g_activeThemeIndex == 7) {
         attr = FOREGROUND_RED | FOREGROUND_INTENSITY;
     }
-    else if (g_activeThemeIndex == 5) {
+    else if (g_activeThemeIndex == 5 || g_activeThemeIndex == 9) {
         attr = FOREGROUND_GREEN | FOREGROUND_INTENSITY;
     }
     else if (g_activeThemeIndex == 8) {
@@ -300,11 +337,15 @@ void applyThemeAndBackground(int themeIdx, int bgIdx) {
         // Ensure body/secondary text has strong dark contrast on light backgrounds
         g_theme.white = "\033[38;2;17;24;39m";
         g_theme.gray = "\033[38;2;75;85;99m";
+        if (themeIdx != 1) {
+            g_theme.linkText = "\033[38;2;109;40;217m";
+        }
     }
     else if (themeIdx == 1) {
         // When Light Mode color theme is used on a dark background, use crisp light text
         g_theme.white = "\033[38;2;241;245;249m";
         g_theme.gray = "\033[38;2;165;177;194m";
+        g_theme.linkText = "\033[38;2;192;132;252m";
     }
 
     syncWindowsConsoleDefaultAttributes();
@@ -313,8 +354,8 @@ void applyThemeAndBackground(int themeIdx, int bgIdx) {
 
 void applyThemeByIndex(int idx) {
     int matchedBg = 3;
-    if (idx == 1) matchedBg = 2; // Light Mode -> White background
-    else if (idx == 0) matchedBg = 3;
+    if (idx == 0) matchedBg = 3;
+    else if (idx == 1) matchedBg = 2; // Light Mode -> White background
     else if (idx == 2) matchedBg = 6;
     else if (idx == 3) matchedBg = 7;
     else if (idx == 4) matchedBg = 8;
@@ -322,6 +363,7 @@ void applyThemeByIndex(int idx) {
     else if (idx == 6) matchedBg = 10;
     else if (idx == 7) matchedBg = 11;
     else if (idx == 8) matchedBg = 12;
+    else if (idx == 9) matchedBg = 13; // Binary Matrix
     applyThemeAndBackground(idx, matchedBg);
 }
 
@@ -626,7 +668,8 @@ SessionState loadSessionState() {
     }
 
     if (!hasExplicitBg) {
-        if (state.themeIndex == 1) state.bgIndex = 2;
+        if (state.themeIndex == 0) state.bgIndex = 3;
+        else if (state.themeIndex == 1) state.bgIndex = 2;
         else if (state.themeIndex == 2) state.bgIndex = 6;
         else if (state.themeIndex == 3) state.bgIndex = 7;
         else if (state.themeIndex == 4) state.bgIndex = 8;
@@ -634,6 +677,7 @@ SessionState loadSessionState() {
         else if (state.themeIndex == 6) state.bgIndex = 10;
         else if (state.themeIndex == 7) state.bgIndex = 11;
         else if (state.themeIndex == 8) state.bgIndex = 12;
+        else if (state.themeIndex == 9) state.bgIndex = 13;
         else state.bgIndex = 3;
     }
     return state;
@@ -1162,6 +1206,7 @@ void printCodeBox(const std::string& codeText) {
 }
 
 void printBrowserHeader(const std::string& url, bool isSecure, bool readerMode = false) {
+    printBinaryMatrixStrip();
     std::string badge = readerMode ? "  [READER MODE]" : "";
     int innerWidth = std::max<int>(92, static_cast<int>(url.length() + badge.length()) + 8);
     std::string border = isFestiveTheme() ? buildFestiveStrandString(innerWidth, false) : std::string(innerWidth, '-');
@@ -1509,11 +1554,11 @@ void parseRssFeed(const std::string& rawXml, std::vector<LinkItem>& pageLinks, s
         count++;
         std::cout << "  " << YELLOW << BOLD << count << ". ";
         if (!entry.isRead) {
-            std::cout << GREEN << BOLD << "[NEW] " << RESET << g_theme.bgScreen << WHITE << entry.title << RESET << g_theme.bgScreen << "\n";
+            std::cout << GREEN << BOLD << "[NEW] " << RESET << g_theme.bgScreen << LINK_TEXT << entry.title << RESET << g_theme.bgScreen << "\n";
             outPlainContent += std::to_string(count) + ". [NEW] " + entry.title + "\n";
         }
         else {
-            std::cout << BLUE << "[READ] " << WHITE << entry.title << RESET << g_theme.bgScreen << "\n";
+            std::cout << BLUE << "[READ] " << LINK_TEXT << entry.title << RESET << g_theme.bgScreen << "\n";
             outPlainContent += std::to_string(count) + ". [READ] " + entry.title + "\n";
         }
 
@@ -1628,11 +1673,11 @@ void renderCombinedFeedDigest(
         count++;
         std::cout << "  " << YELLOW << BOLD << count << ". ";
         if (item.isNew) {
-            std::cout << GREEN << BOLD << "[NEW] " << RESET << g_theme.bgScreen << CYAN << "[" << item.feedName << "] " << WHITE << item.title << RESET << g_theme.bgScreen << "\n";
+            std::cout << GREEN << BOLD << "[NEW] " << RESET << g_theme.bgScreen << CYAN << "[" << item.feedName << "] " << LINK_TEXT << item.title << RESET << g_theme.bgScreen << "\n";
             outPlainContent += std::to_string(count) + ". [NEW] [" + item.feedName + "] " + item.title + "\n";
         }
         else {
-            std::cout << BLUE << "[READ] " << CYAN << "[" << item.feedName << "] " << WHITE << item.title << RESET << g_theme.bgScreen << "\n";
+            std::cout << BLUE << "[READ] " << CYAN << "[" << item.feedName << "] " << LINK_TEXT << item.title << RESET << g_theme.bgScreen << "\n";
             outPlainContent += std::to_string(count) + ". [READ] [" + item.feedName + "] " + item.title + "\n";
         }
 
@@ -1848,7 +1893,7 @@ void renderNavigationMenu(
         int endIdx = expandAllLinks ? totalLinks : std::min<int>(totalLinks, startIdx + pageSize);
 
         for (int i = startIdx; i < endIdx; ++i) {
-            std::cout << "  " << CYAN << "[" << (i + 1) << "] " << RESET << g_theme.bgScreen << WHITE << pageLinks[i].title << RESET << g_theme.bgScreen << "\n";
+            std::cout << "  " << CYAN << "[" << (i + 1) << "] " << RESET << g_theme.bgScreen << LINK_TEXT << pageLinks[i].title << RESET << g_theme.bgScreen << "\n";
         }
 
         if (!expandAllLinks && totalLinks > pageSize) {
@@ -2427,7 +2472,8 @@ int main() {
                         << t.cyan << "[Cyan]" << RESET << g_theme.bgScreen << " "
                         << t.blue << "[Blue]" << RESET << g_theme.bgScreen << " "
                         << t.green << "[Green]" << RESET << g_theme.bgScreen << " "
-                        << t.yellow << "[Accent]" << RESET << g_theme.bgScreen
+                        << t.yellow << "[Accent]" << RESET << g_theme.bgScreen << " "
+                        << t.linkText << "[Link]" << RESET << g_theme.bgScreen
                         << (static_cast<int>(i) == g_activeThemeIndex ? (GREEN + "  <-- ACTIVE") : "")
                         << RESET << g_theme.bgScreen << "\n";
                 }
