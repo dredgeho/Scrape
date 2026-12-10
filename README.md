@@ -80,3 +80,4 @@ When you launch the app, you will see the **Main Menu**:
 ## Color Themes
 <img width="965" height="481" alt="scrape_theme_blue" src="https://github.com/user-attachments/assets/63b3810e-393e-4b49-98d0-bd0084ce263b" />
 <img width="973" height="504" alt="scrape_theme_amber" src="https://github.com/user-attachments/assets/f36ab9e4-89ed-4102-9fb0-d3201f3372b7" />
+<img width="971" height="488" alt="scrape_theme_selection" src="https://github.com/user-attachments/assets/4ecd8f37-056d-4fed-b6fd-79f484e33644" />
