@@ -64,13 +64,15 @@ When you launch the app, you will see the **Main Menu**:
 ## Bookmarks
 <img width="970" height="510" alt="scrape_bookmarks" src="https://github.com/user-attachments/assets/553cd93d-8a87-4098-927b-02b4817459d1" />
 
-## Numbered list of articles
+## Numbered List of Articles
   **Select articles by number
 <img width="973" height="505" alt="scrape_article_numbered_list" src="https://github.com/user-attachments/assets/96008dbf-d288-41c8-b563-f645e17c44fc" />
 
-## Viewing single rss feed
+## Viewing Single RSS Feed
 <img width="973" height="504" alt="scrape_article_list" src="https://github.com/user-attachments/assets/96c5d919-492f-4bf8-93df-759a1d727d61" />
 
-## Article view
+## Article View
 <img width="971" height="510" alt="scrape_article" src="https://github.com/user-attachments/assets/ff4efcb0-9bb1-4d03-ba9b-54b35b51985f" />
 
+## Code Formatting
+<img width="970" height="504" alt="scrape_code_formatting" src="https://github.com/user-attachments/assets/f2088820-bc19-4989-a6b0-8c59d8f5ac45" />
