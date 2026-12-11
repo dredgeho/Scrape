@@ -257,6 +257,9 @@ int g_activeThemeIndex = 0;
 int g_activeBgIndex = 3; // Default matches Classic Dark background
 ColorTheme g_theme = g_themes[0];
 
+int articleStartRowInt = 0;
+int menuStartRowInt = 0;
+int g_promptRowInt = 0;
 SHORT articleStartRow = 0;
 SHORT menuStartRow = 0;
 SHORT g_promptRow = 0;
@@ -318,24 +321,66 @@ std::string readableSecondaryTextForCurrentBg() {
     return isCurrentBackgroundLight() ? "\033[38;2;75;85;99m" : "\033[38;2;165;177;194m";
 }
 
+WORD currentConsoleAttribute() {
+    if (isCurrentBackgroundLight()) {
+        return BACKGROUND_RED | BACKGROUND_GREEN | BACKGROUND_BLUE | BACKGROUND_INTENSITY;
+    }
+    if (g_activeThemeIndex == 4 || g_activeThemeIndex == 7) {
+        return FOREGROUND_RED | FOREGROUND_INTENSITY;
+    }
+    if (g_activeThemeIndex == 5 || g_activeThemeIndex == 9) {
+        return FOREGROUND_GREEN | FOREGROUND_INTENSITY;
+    }
+    if (g_activeThemeIndex == 8) {
+        return FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_INTENSITY;
+    }
+    return FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE;
+}
+
+SHORT clampToBufferRow(int row, const CONSOLE_SCREEN_BUFFER_INFO& csbi) {
+    int maxRow = std::max<int>(0, static_cast<int>(csbi.dwSize.Y) - 1);
+    int clamped = std::max<int>(0, std::min<int>(row, maxRow));
+    return static_cast<SHORT>(clamped);
+}
+
+void syncRowShortsFromInts() {
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    CONSOLE_SCREEN_BUFFER_INFO csbi;
+    if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+        articleStartRow = clampToBufferRow(articleStartRowInt, csbi);
+        menuStartRow = clampToBufferRow(menuStartRowInt, csbi);
+        g_promptRow = clampToBufferRow(g_promptRowInt, csbi);
+    }
+    else {
+        articleStartRow = static_cast<SHORT>(std::max(0, std::min(articleStartRowInt, 32000)));
+        menuStartRow = static_cast<SHORT>(std::max(0, std::min(menuStartRowInt, 32000)));
+        g_promptRow = static_cast<SHORT>(std::max(0, std::min(g_promptRowInt, 32000)));
+    }
+}
+
+void clearBufferFromRow(int startRowInt) {
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (hOut == INVALID_HANDLE_VALUE) return;
+    CONSOLE_SCREEN_BUFFER_INFO csbi;
+    if (!GetConsoleScreenBufferInfo(hOut, &csbi)) return;
+
+    SHORT startR = clampToBufferRow(startRowInt, csbi);
+    COORD startCoord = { 0, startR };
+    DWORD cellsFromStart = static_cast<DWORD>(csbi.dwSize.X) *
+        static_cast<DWORD>(std::max<int>(0, static_cast<int>(csbi.dwSize.Y) - static_cast<int>(startR)));
+    DWORD written = 0;
+    WORD attr = currentConsoleAttribute();
+
+    FillConsoleOutputCharacterA(hOut, ' ', cellsFromStart, startCoord, &written);
+    FillConsoleOutputAttribute(hOut, attr, cellsFromStart, startCoord, &written);
+    SetConsoleCursorPosition(hOut, startCoord);
+}
+
 void syncWindowsConsoleDefaultAttributes() {
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
     if (hOut == INVALID_HANDLE_VALUE) return;
 
-    WORD attr = FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE;
-    if (isCurrentBackgroundLight()) {
-        attr = BACKGROUND_RED | BACKGROUND_GREEN | BACKGROUND_BLUE | BACKGROUND_INTENSITY;
-    }
-    else if (g_activeThemeIndex == 4 || g_activeThemeIndex == 7) {
-        attr = FOREGROUND_RED | FOREGROUND_INTENSITY;
-    }
-    else if (g_activeThemeIndex == 5 || g_activeThemeIndex == 9) {
-        attr = FOREGROUND_GREEN | FOREGROUND_INTENSITY;
-    }
-    else if (g_activeThemeIndex == 8) {
-        attr = FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_INTENSITY;
-    }
-
+    WORD attr = currentConsoleAttribute();
     SetConsoleTextAttribute(hOut, attr);
 
     CONSOLE_SCREEN_BUFFER_INFO csbi;
@@ -364,7 +409,6 @@ void applyThemeAndBackground(int themeIdx, int bgIdx) {
     g_theme.bgCode = bg.bgCode;
 
     if (bg.isLightBg) {
-        // Ensure body/secondary text has strong dark contrast on light backgrounds
         g_theme.white = "\033[38;2;0;0;0m";
         g_theme.gray = "\033[38;2;75;85;99m";
         if (themeIdx == 1) {
@@ -379,7 +423,6 @@ void applyThemeAndBackground(int themeIdx, int bgIdx) {
         }
     }
     else if (themeIdx == 1) {
-        // When Light Mode color theme is used on a dark background, use crisp light text
         g_theme.white = "\033[38;2;241;245;249m";
         g_theme.inputText = "\033[38;2;241;245;249m";
         g_theme.gray = "\033[38;2;165;177;194m";
@@ -393,7 +436,7 @@ void applyThemeAndBackground(int themeIdx, int bgIdx) {
 void applyThemeByIndex(int idx) {
     int matchedBg = 3;
     if (idx == 0) matchedBg = 3;
-    else if (idx == 1) matchedBg = 2; // Light Mode -> White background
+    else if (idx == 1) matchedBg = 2;
     else if (idx == 2) matchedBg = 6;
     else if (idx == 3) matchedBg = 7;
     else if (idx == 4) matchedBg = 8;
@@ -401,8 +444,8 @@ void applyThemeByIndex(int idx) {
     else if (idx == 6) matchedBg = 10;
     else if (idx == 7) matchedBg = 11;
     else if (idx == 8) matchedBg = 12;
-    else if (idx == 9) matchedBg = 13; // Binary Matrix
-    else if (idx == 10) matchedBg = 0; // Console -> Black background
+    else if (idx == 9) matchedBg = 13;
+    else if (idx == 10) matchedBg = 0;
     applyThemeAndBackground(idx, matchedBg);
 }
 
@@ -479,33 +522,41 @@ void initConsoleMode() {
 }
 
 void clearScreenWithTheme() {
-    system("cls");
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    CONSOLE_SCREEN_BUFFER_INFO csbi;
+    if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+        DWORD totalCells = static_cast<DWORD>(csbi.dwSize.X) * static_cast<DWORD>(csbi.dwSize.Y);
+        DWORD written = 0;
+        WORD attr = currentConsoleAttribute();
+        FillConsoleOutputCharacterA(hOut, ' ', totalCells, { 0, 0 }, &written);
+        FillConsoleOutputAttribute(hOut, attr, totalCells, { 0, 0 }, &written);
+        SetConsoleCursorPosition(hOut, { 0, 0 });
+        SMALL_RECT topView = { 0, 0, csbi.srWindow.Right, static_cast<SHORT>(csbi.srWindow.Bottom - csbi.srWindow.Top) };
+        SetConsoleWindowInfo(hOut, TRUE, &topView);
+    }
     std::cout << g_theme.bgScreen << g_theme.white << "\033[2J\033[H" << std::flush;
 }
 
-void scrollToRow(SHORT targetRow = 0) {
+void scrollToRow(int targetRowInt = 0) {
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
     CONSOLE_SCREEN_BUFFER_INFO csbi;
-    if (GetConsoleScreenBufferInfo(hOut, &csbi)) {
-        SHORT windowHeight = csbi.srWindow.Bottom - csbi.srWindow.Top;
-        if (targetRow < 0) targetRow = 0;
-        if (targetRow + windowHeight > csbi.dwSize.Y) {
-            targetRow = std::max<SHORT>(0, csbi.dwSize.Y - windowHeight);
-        }
+    if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+        int windowHeight = std::max<int>(1, static_cast<int>(csbi.srWindow.Bottom) - static_cast<int>(csbi.srWindow.Top));
+        int maxTop = std::max<int>(0, static_cast<int>(csbi.dwSize.Y) - windowHeight - 1);
+        int clampedTop = std::max<int>(0, std::min<int>(targetRowInt, maxTop));
+        SHORT topShort = static_cast<SHORT>(clampedTop);
+        SHORT bottomShort = static_cast<SHORT>(std::min<int>(static_cast<int>(csbi.dwSize.Y) - 1, clampedTop + windowHeight));
 
-        SHORT parkRow = (g_promptRow > 0 && g_promptRow < csbi.dwSize.Y) ? g_promptRow : targetRow;
-        SetConsoleCursorPosition(hOut, { 0, parkRow });
-
-        SMALL_RECT windowRect = { 0, targetRow, csbi.srWindow.Right, static_cast<SHORT>(targetRow + windowHeight) };
+        SMALL_RECT windowRect = { 0, topShort, csbi.srWindow.Right, bottomShort };
         SetConsoleWindowInfo(hOut, TRUE, &windowRect);
     }
 }
 
-void scrollBy(SHORT delta) {
+void scrollBy(int delta) {
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
     CONSOLE_SCREEN_BUFFER_INFO csbi;
-    if (GetConsoleScreenBufferInfo(hOut, &csbi)) {
-        scrollToRow(csbi.srWindow.Top + delta);
+    if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+        scrollToRow(static_cast<int>(csbi.srWindow.Top) + delta);
     }
 }
 
@@ -571,10 +622,16 @@ void resetRecordedScreen() {
     recordedLines.assign(1, "");
     recordedCol = 0;
     inAnsiSeq = false;
+    articleStartRowInt = 0;
+    menuStartRowInt = 0;
+    g_promptRowInt = 0;
+    articleStartRow = 0;
+    menuStartRow = 0;
+    g_promptRow = 0;
     g_menuRenderedForCurrentView = false;
 }
 
-SHORT lastSearchRow = -1;
+int lastSearchRow = -1;
 SHORT lastSearchCol = -1;
 std::string lastMatchedOriginal = "";
 std::string lastSearchTerm = "";
@@ -582,12 +639,15 @@ std::string lastSearchTerm = "";
 void clearLastHighlight() {
     if (lastSearchRow >= 0 && lastSearchCol >= 0 && !lastMatchedOriginal.empty()) {
         HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
-        SetConsoleCursorPosition(hOut, { lastSearchCol, lastSearchRow });
-        std::cout << g_theme.bgScreen << WHITE << lastMatchedOriginal << RESET << g_theme.bgScreen;
+        CONSOLE_SCREEN_BUFFER_INFO csbi;
+        if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+            SetConsoleCursorPosition(hOut, { lastSearchCol, clampToBufferRow(lastSearchRow, csbi) });
+            std::cout << g_theme.bgScreen << WHITE << lastMatchedOriginal << RESET << g_theme.bgScreen;
+        }
     }
 }
 
-bool searchInPage(const std::string& keyword, SHORT maxSearchRow) {
+bool searchInPage(const std::string& keyword, int maxSearchRow) {
     if (keyword.empty() || recordedLines.empty()) return false;
 
     clearLastHighlight();
@@ -595,17 +655,21 @@ bool searchInPage(const std::string& keyword, SHORT maxSearchRow) {
     std::string lowerKey = keyword;
     for (auto& c : lowerKey) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
 
-    SHORT total = static_cast<SHORT>(recordedLines.size());
-    SHORT limit = (maxSearchRow > 0 && maxSearchRow <= total) ? maxSearchRow : total;
+    int total = static_cast<int>(recordedLines.size());
+    int limit = (maxSearchRow > 0 && maxSearchRow <= total) ? maxSearchRow : total;
     if (limit <= 0) return false;
 
-    bool isRepeat = (lowerKey == lastSearchTerm && lastSearchRow >= 0);
-    SHORT startRow = isRepeat ? lastSearchRow : 0;
+    bool isRepeat = (lowerKey == lastSearchTerm && lastSearchRow >= 0 && lastSearchRow < limit);
+    int startRow = isRepeat ? lastSearchRow : 0;
     size_t startCol = isRepeat ? static_cast<size_t>(lastSearchCol + 1) : 0;
     lastSearchTerm = lowerKey;
 
-    for (SHORT i = 0; i <= limit; ++i) {
-        SHORT r = (startRow + i) % limit;
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    CONSOLE_SCREEN_BUFFER_INFO csbi;
+    if (hOut == INVALID_HANDLE_VALUE || !GetConsoleScreenBufferInfo(hOut, &csbi)) return false;
+
+    for (int i = 0; i <= limit; ++i) {
+        int r = (startRow + i) % limit;
         std::string lowerLine = recordedLines[r];
         for (auto& c : lowerLine) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
 
@@ -617,12 +681,11 @@ bool searchInPage(const std::string& keyword, SHORT maxSearchRow) {
             std::string originalMatch = recordedLines[r].substr(foundPos, keyword.length());
 
             lastSearchRow = r;
-            lastSearchCol = static_cast<SHORT>(foundPos);
+            lastSearchCol = static_cast<SHORT>(std::min<size_t>(foundPos, static_cast<size_t>(std::max<int>(0, csbi.dwSize.X - 1))));
             lastMatchedOriginal = originalMatch;
 
-            HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
-            SetConsoleCursorPosition(hOut, { lastSearchCol, r });
-            std::cout << "\033[43;30m" << originalMatch << RESET << g_theme.bgScreen;
+            SetConsoleCursorPosition(hOut, { lastSearchCol, clampToBufferRow(r, csbi) });
+            std::cout << "\033[43;30m" << originalMatch << RESET << g_theme.bgScreen << std::flush;
 
             scrollToRow(r > 2 ? r - 2 : 0);
             return true;
@@ -901,8 +964,7 @@ bool promptAndConfirmCategory(const std::vector<std::string>& existingCategories
             std::cout << "  " << CYAN << "Category (Enter for 'General'): " << RESET << g_theme.bgScreen << std::flush;
         }
 
-        std::string input;
-        input = readLineThemed();
+        std::string input = readLineThemed();
         input.erase(0, input.find_first_not_of(" \t\r\n"));
         if (!input.empty()) input.erase(input.find_last_not_of(" \t\r\n") + 1);
 
@@ -1025,7 +1087,6 @@ void markFeedUrlsAsRead(const std::vector<std::string>& urls, const std::string&
     }
 }
 
-// Fetch URL directly into memory string (thread-safe for background RSS polling)
 static size_t curlWriteToStringCallback(void* ptr, size_t size, size_t nmemb, void* userdata) {
     if (!ptr || !userdata) return 0;
     size_t total = size * nmemb;
@@ -1326,7 +1387,6 @@ void printBrowserHeader(const std::string& url, bool isSecure, bool readerMode =
         ? buildFestiveStrandString(static_cast<size_t>(innerWidth), false)
         : std::string(static_cast<size_t>(innerWidth), '-');
 
-    // Match middle line width ("│ " + innerSpan + " │") to top/bottom ("╭" + border + "╮")
     int borderCols = static_cast<int>(visibleColumnsAnsi(border));
     int innerSpan = std::max(10, borderCols - 2);
 
@@ -1467,7 +1527,6 @@ bool isFrameworkJunkLine(const std::string& line) {
     return false;
 }
 
-// Auto-discover RSS/Atom feed link from a regular webpage's <head>
 std::string discoverRssFeedUrl(const std::string& html, const std::string& baseUrl) {
     std::regex altRegex("<link[^>]+type=[\"']application/(rss|atom)\\+xml[\"'][^>]*>", std::regex::icase);
     std::smatch m;
@@ -1485,7 +1544,6 @@ std::string discoverRssFeedUrl(const std::string& html, const std::string& baseU
     return "";
 }
 
-// --- Reader Mode Noise Filter ([I]) ---
 std::string applyReaderModeFilter(std::string html) {
     for (int pass = 0; pass < 2; ++pass) {
         html = std::regex_replace(
@@ -1514,7 +1572,6 @@ std::string applyReaderModeFilter(std::string html) {
     return html;
 }
 
-// Helper: fast, non-recursive XML/HTML tag extraction
 std::string extractTagContentFast(const std::string& src, const std::string& tagName, size_t startPos, size_t endPos, size_t* outNextPos = nullptr) {
     if (startPos >= endPos || endPos > src.size()) return "";
     std::string lowerSrc = src.substr(startPos, endPos - startPos);
@@ -1633,7 +1690,8 @@ void parseRssFeed(const std::string& rawXml, std::vector<LinkItem>& pageLinks, s
     outTitle = stripCdataAndCleanText(extractTagContentFast(rawXml, "title", 0, rawXml.size()));
     if (outTitle.empty()) outTitle = "RSS / Atom Feed";
 
-    articleStartRow = static_cast<SHORT>(recordedLines.size() - 1);
+    articleStartRowInt = std::max<int>(0, static_cast<int>(recordedLines.size()) - 1);
+    syncRowShortsFromInts();
     std::cout << CYAN << BOLD << outTitle << RESET << g_theme.bgScreen << "\n";
     printFestiveRule(std::min<size_t>(90, outTitle.length()));
     std::cout << "\n";
@@ -1770,7 +1828,8 @@ void renderCombinedFeedDigest(
     std::string& outPlainContent
 ) {
     outTitle = digestTitle;
-    articleStartRow = static_cast<SHORT>(recordedLines.size() - 1);
+    articleStartRowInt = std::max<int>(0, static_cast<int>(recordedLines.size()) - 1);
+    syncRowShortsFromInts();
     std::cout << CYAN << BOLD << outTitle << RESET << g_theme.bgScreen << "\n";
     printFestiveRule(std::min<size_t>(90, outTitle.length()));
     std::cout << "\n";
@@ -1900,7 +1959,8 @@ void parseHtmlPage(std::string html, const std::string& baseUrl, std::vector<Lin
         }
     }
 
-    articleStartRow = static_cast<SHORT>(recordedLines.size() - 1);
+    articleStartRowInt = std::max<int>(0, static_cast<int>(recordedLines.size()) - 1);
+    syncRowShortsFromInts();
     std::cout << CYAN << BOLD << outTitle << RESET << g_theme.bgScreen;
     if (readerMode) {
         std::cout << "  " << GREEN << BOLD << "[READER MODE]" << RESET << g_theme.bgScreen;
@@ -1963,16 +2023,26 @@ void parseHtmlPage(std::string html, const std::string& baseUrl, std::vector<Lin
     }
 }
 
-void writeMainPromptAtRow(SHORT row, const std::string& typedSoFar = "", bool updateRowRecord = false) {
+void writeMainPromptAtRow(int rowInt, const std::string& typedSoFar = "", bool updateRowRecord = false) {
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (row < 0) row = 0;
+    if (hOut == INVALID_HANDLE_VALUE) return;
+    CONSOLE_SCREEN_BUFFER_INFO csbi;
+    if (!GetConsoleScreenBufferInfo(hOut, &csbi)) return;
 
     if (updateRowRecord) {
-        g_promptRow = row;
+        g_promptRowInt = std::max<int>(0, rowInt);
     }
+    syncRowShortsFromInts();
 
-    SetConsoleCursorPosition(hOut, { 0, g_promptRow });
-    std::cout << "\r\033[2K" << g_theme.bgScreen << GREEN << "  Select option > " << RESET << g_theme.bgScreen << INPUT_TEXT << typedSoFar << RESET << g_theme.bgScreen << std::flush;
+    COORD promptCoord = { 0, g_promptRow };
+    DWORD rowCells = static_cast<DWORD>(csbi.dwSize.X);
+    DWORD written = 0;
+    WORD attr = currentConsoleAttribute();
+    FillConsoleOutputCharacterA(hOut, ' ', rowCells, promptCoord, &written);
+    FillConsoleOutputAttribute(hOut, attr, rowCells, promptCoord, &written);
+
+    SetConsoleCursorPosition(hOut, promptCoord);
+    std::cout << g_theme.bgScreen << "\033[2K" << GREEN << "  Select option > " << RESET << g_theme.bgScreen << INPUT_TEXT << typedSoFar << RESET << g_theme.bgScreen << std::flush;
 }
 
 // --- Paginated Links & Navigation Menu Renderer ---
@@ -1986,19 +2056,16 @@ void renderNavigationMenu(
     bool forceRedraw = false
 ) {
     if (g_menuRenderedForCurrentView && !forceRedraw) {
-        writeMainPromptAtRow(g_promptRow, "", false);
+        writeMainPromptAtRow(g_promptRowInt, "", false);
         return;
     }
 
     if (g_recorderPtr) g_recorderPtr->syncWidth();
+    syncRowShortsFromInts();
+    clearBufferFromRow(menuStartRowInt);
 
-    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (menuStartRow < 0) menuStartRow = 0;
-    SetConsoleCursorPosition(hOut, { 0, menuStartRow });
-    std::cout << g_theme.bgScreen << "\033[J" << std::flush;
-
-    if (static_cast<size_t>(menuStartRow) < recordedLines.size()) {
-        recordedLines.resize(static_cast<size_t>(menuStartRow) + 1);
+    if (static_cast<size_t>(menuStartRowInt) < recordedLines.size()) {
+        recordedLines.resize(static_cast<size_t>(menuStartRowInt) + 1);
         recordedLines.back().clear();
         recordedCol = 0;
         inAnsiSeq = false;
@@ -2015,7 +2082,9 @@ void renderNavigationMenu(
     }
     else {
         int pageSize = 50;
-        int startIdx = expandAllLinks ? 0 : (linkPage * pageSize);
+        int totalPages = std::max<int>(1, (totalLinks + pageSize - 1) / pageSize);
+        int safePage = std::max<int>(0, std::min<int>(linkPage, totalPages - 1));
+        int startIdx = expandAllLinks ? 0 : (safePage * pageSize);
         int endIdx = expandAllLinks ? totalLinks : std::min<int>(totalLinks, startIdx + pageSize);
 
         for (int i = startIdx; i < endIdx; ++i) {
@@ -2023,9 +2092,8 @@ void renderNavigationMenu(
         }
 
         if (!expandAllLinks && totalLinks > pageSize) {
-            int totalPages = (totalLinks + pageSize - 1) / pageSize;
             std::cout << GRAY << "  Showing links " << (startIdx + 1) << "-" << endIdx << " of " << totalLinks
-                << " (Page " << (linkPage + 1) << "/" << totalPages << ")  "
+                << " (Page " << (safePage + 1) << "/" << totalPages << ")  "
                 << CYAN << "[,]" << GRAY << " Prev 50  "
                 << CYAN << "[.]" << GRAY << " Next 50  "
                 << CYAN << "[E]" << GRAY << " Show All\n" << RESET << g_theme.bgScreen;
@@ -2067,12 +2135,13 @@ void renderNavigationMenu(
         << GREEN << "[N]" << WHITE << " New URL   "
         << CYAN << "[U]" << WHITE << " Full URL   "
         << YELLOW << "[X]" << WHITE << " Exit\n"
-        << GRAY << "  (Up/Down/PgUp/PgDn to scroll)\n\n" << RESET << g_theme.bgScreen;
+        << GRAY << "  (Up/Down/PgUp/PgDn to scroll)\n\n" << RESET << g_theme.bgScreen << std::flush;
 
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
     CONSOLE_SCREEN_BUFFER_INFO csbiEnd;
-    SHORT actualPromptRow = static_cast<SHORT>(std::max<size_t>(0, recordedLines.size() - 1));
-    if (GetConsoleScreenBufferInfo(hOut, &csbiEnd)) {
-        actualPromptRow = csbiEnd.dwCursorPosition.Y;
+    int actualPromptRow = std::max<int>(menuStartRowInt, static_cast<int>(recordedLines.size()) - 1);
+    if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbiEnd)) {
+        actualPromptRow = std::max<int>(menuStartRowInt, static_cast<int>(csbiEnd.dwCursorPosition.Y));
     }
     writeMainPromptAtRow(actualPromptRow, "", true);
     g_menuRenderedForCurrentView = true;
@@ -2102,8 +2171,7 @@ bool promptRenameCategory(
     }
 
     std::cout << "\n  " << CYAN << "Select category # to rename (or Enter to cancel) > " << RESET << g_theme.bgScreen << std::flush;
-    std::string pickStr;
-    pickStr = readLineThemed();
+    std::string pickStr = readLineThemed();
     pickStr.erase(0, pickStr.find_first_not_of(" \t\r\n"));
     if (!pickStr.empty()) pickStr.erase(pickStr.find_last_not_of(" \t\r\n") + 1);
     if (pickStr.empty()) return false;
@@ -2126,8 +2194,7 @@ bool promptRenameCategory(
 
     while (true) {
         std::cout << "  " << CYAN << "New name for '" << YELLOW << sourceCat << CYAN << "' (or Enter to cancel): " << RESET << g_theme.bgScreen << std::flush;
-        std::string rawNew;
-        rawNew = readLineThemed();
+        std::string rawNew = readLineThemed();
         rawNew.erase(0, rawNew.find_first_not_of(" \t\r\n"));
         if (!rawNew.empty()) rawNew.erase(rawNew.find_last_not_of(" \t\r\n") + 1);
         if (rawNew.empty()) return false;
@@ -2219,8 +2286,9 @@ int main() {
                 std::cout << "\n";
             }
 
-            articleStartRow = 0;
-            menuStartRow = static_cast<SHORT>(std::max<size_t>(0, recordedLines.size() - 1));
+            articleStartRowInt = 0;
+            menuStartRowInt = std::max<int>(0, static_cast<int>(recordedLines.size()) - 1);
+            syncRowShortsFromInts();
             renderNavigationMenu(pageLinks, 0, false, history, historyIndex, readerMode, true);
             scrollToRow(0);
             isStartupMenu = false;
@@ -2282,9 +2350,10 @@ int main() {
                 renderCombinedFeedDigest(items, "Subscribed Feeds - Latest Headlines", pageLinks, currentPageTitle, currentPageContent);
 
                 std::cout << "\n";
-                menuStartRow = static_cast<SHORT>(std::max<size_t>(0, recordedLines.size() - 1));
+                menuStartRowInt = std::max<int>(0, static_cast<int>(recordedLines.size()) - 1);
+                syncRowShortsFromInts();
                 renderNavigationMenu(pageLinks, 0, false, history, historyIndex, readerMode, true);
-                scrollToRow(articleStartRow);
+                scrollToRow(articleStartRowInt);
             }
             else if (inputUrl.rfind("feeds://category/", 0) == 0) {
                 std::string chosenCat = inputUrl.substr(17);
@@ -2313,9 +2382,10 @@ int main() {
                 renderCombinedFeedDigest(items, "Category Digest: " + chosenCat, pageLinks, currentPageTitle, currentPageContent);
 
                 std::cout << "\n";
-                menuStartRow = static_cast<SHORT>(std::max<size_t>(0, recordedLines.size() - 1));
+                menuStartRowInt = std::max<int>(0, static_cast<int>(recordedLines.size()) - 1);
+                syncRowShortsFromInts();
                 renderNavigationMenu(pageLinks, 0, false, history, historyIndex, readerMode, true);
-                scrollToRow(articleStartRow);
+                scrollToRow(articleStartRowInt);
             }
             else {
                 if (inputUrl.find("://") == std::string::npos) {
@@ -2342,7 +2412,8 @@ int main() {
                 printBrowserHeader(inputUrl, isSecure, readerMode);
                 if (!fetchOk) {
                     std::cout << "  " << YELLOW << "Failed to load URL (connection or SSL verification error).\n\n" << RESET << g_theme.bgScreen;
-                    articleStartRow = 0;
+                    articleStartRowInt = 0;
+                    syncRowShortsFromInts();
                     isHistoryNav = false;
                     isRerenderOnly = false;
                 }
@@ -2387,9 +2458,10 @@ int main() {
                 }
 
                 std::cout << "\n";
-                menuStartRow = static_cast<SHORT>(std::max<size_t>(0, recordedLines.size() - 1));
+                menuStartRowInt = std::max<int>(0, static_cast<int>(recordedLines.size()) - 1);
+                syncRowShortsFromInts();
                 renderNavigationMenu(pageLinks, 0, false, history, historyIndex, readerMode, true);
-                scrollToRow(articleStartRow);
+                scrollToRow(articleStartRowInt);
             }
         }
 
@@ -2405,9 +2477,9 @@ int main() {
                     if (g_autoUpdateEnabled.load() && g_newFeedItemsCount.load() != lastShownNewBadge && choice.empty()) {
                         lastShownNewBadge = g_newFeedItemsCount.load();
                         CONSOLE_SCREEN_BUFFER_INFO csbiKeep;
-                        SHORT savedTop = 0;
+                        int savedTop = 0;
                         if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbiKeep)) {
-                            savedTop = csbiKeep.srWindow.Top;
+                            savedTop = static_cast<int>(csbiKeep.srWindow.Top);
                         }
                         renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
                         scrollToRow(savedTop);
@@ -2424,19 +2496,23 @@ int main() {
                     else if (ext == 81) scrollBy(20);
                     else if (ext == 61) {
                         if (!lastSearchTerm.empty()) {
-                            if (!searchInPage(lastSearchTerm, menuStartRow)) {
-                                scrollToRow(menuStartRow);
-                                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                            if (!searchInPage(lastSearchTerm, menuStartRowInt)) {
+                                scrollToRow(menuStartRowInt);
+                                HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+                                CONSOLE_SCREEN_BUFFER_INFO csbi;
+                                if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                                    SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                                }
                                 std::cout << YELLOW << "  End of page reached for: " << lastSearchTerm << "          " << RESET << g_theme.bgScreen << std::flush;
                             }
                         }
                     }
                 }
                 else if (choice.empty() && (ch == 'l' || ch == 'L')) {
-                    scrollToRow(menuStartRow);
+                    scrollToRow(menuStartRowInt);
                 }
                 else if (choice.empty() && (ch == 'a' || ch == 'A')) {
-                    SHORT topWithSpace = (articleStartRow > 0) ? static_cast<SHORT>(articleStartRow - 1) : 0;
+                    int topWithSpace = (articleStartRowInt > 0) ? (articleStartRowInt - 1) : 0;
                     scrollToRow(topWithSpace);
                 }
                 else if (choice.empty() && (ch == 't' || ch == 'T')) {
@@ -2445,8 +2521,8 @@ int main() {
                 else if (choice.empty() && (ch == 'b' || ch == 'B')) {
                     CONSOLE_SCREEN_BUFFER_INFO csbiBottom;
                     if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbiBottom)) {
-                        SHORT winHeight = csbiBottom.srWindow.Bottom - csbiBottom.srWindow.Top;
-                        scrollToRow(std::max<SHORT>(0, static_cast<SHORT>(g_promptRow - winHeight + 1)));
+                        int winHeight = std::max<int>(1, static_cast<int>(csbiBottom.srWindow.Bottom) - static_cast<int>(csbiBottom.srWindow.Top));
+                        scrollToRow(std::max<int>(0, g_promptRowInt - winHeight + 1));
                     }
                 }
                 else if (choice.empty() && (ch == 'i' || ch == 'I')) {
@@ -2467,15 +2543,19 @@ int main() {
                     g_autoUpdateEnabled = newState;
                     saveSessionState(loadSessionState().lastUrl, readerMode, newState, g_activeThemeIndex, g_activeBgIndex);
                     renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
-                    scrollToRow(menuStartRow);
-                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                    scrollToRow(menuStartRowInt);
+                    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+                    CONSOLE_SCREEN_BUFFER_INFO csbi;
+                    if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                        SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                    }
                     if (newState) {
                         std::cout << "  " << GREEN << "Auto-RSS background updates ENABLED (checks feeds every 10 min)." << RESET << g_theme.bgScreen << std::flush;
                     }
                     else {
                         std::cout << "  " << YELLOW << "Auto-RSS background updates DISABLED (manual refresh via [D])." << RESET << g_theme.bgScreen << std::flush;
                     }
-                    writeMainPromptAtRow(g_promptRow, "", false);
+                    writeMainPromptAtRow(g_promptRowInt, "", false);
                 }
                 else if (choice.empty() && (ch == 'c' || ch == 'C')) {
                     choice = "theme";
@@ -2502,37 +2582,42 @@ int main() {
                                 << "| " << WHITE << BOLD << "C++ CONSOLE WEB & RSS READER" << CYAN << "                               |\n"
                                 << "+" << titleRule << CYAN << "+\n\n" << RESET << g_theme.bgScreen;
                         }
-                        menuStartRow = static_cast<SHORT>(std::max<size_t>(0, recordedLines.size() - 1));
+                        menuStartRowInt = std::max<int>(0, static_cast<int>(recordedLines.size()) - 1);
+                        syncRowShortsFromInts();
                         renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
-                        scrollToRow(menuStartRow);
-                        SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                        scrollToRow(menuStartRowInt);
+                        HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+                        CONSOLE_SCREEN_BUFFER_INFO csbi;
+                        if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                            SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                        }
                         std::cout << "  " << GREEN << "Background -> " << g_backgrounds[g_activeBgIndex].name << RESET << g_theme.bgScreen << std::flush;
-                        writeMainPromptAtRow(g_promptRow, "", false);
+                        writeMainPromptAtRow(g_promptRowInt, "", false);
                     }
                 }
                 else if (choice.empty() && ch == ',') {
                     if (!expandAllLinks && linkPage > 0) {
                         linkPage--;
                         renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
-                        scrollToRow(menuStartRow);
+                        scrollToRow(menuStartRowInt);
                     }
                     else {
-                        scrollToRow(menuStartRow);
+                        scrollToRow(menuStartRowInt);
                     }
                 }
                 else if (choice.empty() && ch == '.') {
-                    int totalPages = (static_cast<int>(pageLinks.size()) + 49) / 50;
+                    int totalPages = std::max<int>(1, (static_cast<int>(pageLinks.size()) + 49) / 50);
                     if (!expandAllLinks && linkPage + 1 < totalPages) {
                         linkPage++;
                         renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
-                        scrollToRow(menuStartRow);
+                        scrollToRow(menuStartRowInt);
                     }
                 }
                 else if (choice.empty() && (ch == 'e' || ch == 'E')) {
                     if (!expandAllLinks && pageLinks.size() > 50) {
                         expandAllLinks = true;
                         renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
-                        scrollToRow(menuStartRow);
+                        scrollToRow(menuStartRowInt);
                     }
                 }
                 else if (choice.empty() && (ch == 'p' || ch == 'P')) {
@@ -2565,17 +2650,17 @@ int main() {
                 else if (ch == '\b') {
                     if (!choice.empty()) {
                         choice.pop_back();
-                        writeMainPromptAtRow(g_promptRow, choice, false);
+                        writeMainPromptAtRow(g_promptRowInt, choice, false);
                     }
                 }
                 else if (isprint(ch)) {
                     choice += static_cast<char>(ch);
-                    writeMainPromptAtRow(g_promptRow, choice, false);
+                    writeMainPromptAtRow(g_promptRowInt, choice, false);
                 }
             }
 
             if (choice.empty()) {
-                writeMainPromptAtRow(g_promptRow, "", false);
+                writeMainPromptAtRow(g_promptRowInt, "", false);
                 continue;
             }
 
@@ -2583,8 +2668,12 @@ int main() {
                 break;
             }
             else if (choice == "u" || choice == "U") {
-                scrollToRow(menuStartRow);
-                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                scrollToRow(menuStartRowInt);
+                HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+                CONSOLE_SCREEN_BUFFER_INFO csbi;
+                if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                    SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                }
                 std::cout << g_theme.bgScreen << "\033[J";
                 if (currentActiveUrl.empty()) {
                     std::cout << "  " << YELLOW << "No active URL on this screen." << RESET << g_theme.bgScreen << std::flush;
@@ -2594,12 +2683,16 @@ int main() {
                     std::cout << "  " << CYAN << "Full URL (copied to clipboard):\n"
                         << "  " << WHITE << BOLD << currentActiveUrl << RESET << g_theme.bgScreen << std::flush;
                 }
-                writeMainPromptAtRow(g_promptRow, "", false);
+                writeMainPromptAtRow(g_promptRowInt, "", false);
                 continue;
             }
             else if (choice == "theme") {
-                scrollToRow(menuStartRow);
-                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                scrollToRow(menuStartRowInt);
+                HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+                CONSOLE_SCREEN_BUFFER_INFO csbi;
+                if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                    SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                }
                 std::cout << g_theme.bgScreen << "\033[J\n" << CYAN << "  === COLOR THEMES (Active: " << YELLOW << g_theme.name << CYAN << ") ===\n" << RESET << g_theme.bgScreen;
                 for (size_t i = 0; i < g_themes.size(); ++i) {
                     const auto& t = g_themes[i];
@@ -2622,8 +2715,7 @@ int main() {
                 }
                 std::cout << "\n  " << GREEN << "Select theme # (or Enter to cancel) > " << RESET << g_theme.bgScreen << std::flush;
 
-                std::string pickStr;
-                pickStr = readLineThemed();
+                std::string pickStr = readLineThemed();
                 pickStr.erase(0, pickStr.find_first_not_of(" \t\r\n"));
                 if (!pickStr.empty()) pickStr.erase(pickStr.find_last_not_of(" \t\r\n") + 1);
 
@@ -2649,12 +2741,17 @@ int main() {
                                         << "| " << WHITE << BOLD << "C++ CONSOLE WEB & RSS READER" << CYAN << "                               |\n"
                                         << "+" << titleRule << CYAN << "+\n\n" << RESET << g_theme.bgScreen;
                                 }
-                                menuStartRow = static_cast<SHORT>(std::max<size_t>(0, recordedLines.size() - 1));
+                                menuStartRowInt = std::max<int>(0, static_cast<int>(recordedLines.size()) - 1);
+                                syncRowShortsFromInts();
                                 renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
-                                scrollToRow(menuStartRow);
-                                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                                scrollToRow(menuStartRowInt);
+                                HANDLE hOut2 = GetStdHandle(STD_OUTPUT_HANDLE);
+                                CONSOLE_SCREEN_BUFFER_INFO csbi2;
+                                if (hOut2 != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut2, &csbi2)) {
+                                    SetConsoleCursorPosition(hOut2, { 0, clampToBufferRow(g_promptRowInt + 1, csbi2) });
+                                }
                                 std::cout << "  " << GREEN << "Saved theme '" << g_theme.name << "' to last_session.txt." << RESET << g_theme.bgScreen << std::flush;
-                                writeMainPromptAtRow(g_promptRow, "", false);
+                                writeMainPromptAtRow(g_promptRowInt, "", false);
                                 continue;
                             }
                         }
@@ -2663,12 +2760,16 @@ int main() {
                 }
 
                 renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
-                scrollToRow(menuStartRow);
+                scrollToRow(menuStartRowInt);
                 continue;
             }
             else if (choice == "x" || choice == "X") {
-                scrollToRow(menuStartRow);
-                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                scrollToRow(menuStartRowInt);
+                HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+                CONSOLE_SCREEN_BUFFER_INFO csbi;
+                if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                    SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                }
                 std::cout << g_theme.bgScreen << "\033[J  " << YELLOW << "Exit program? (y/n): " << RESET << g_theme.bgScreen << std::flush;
 
                 int confirm = _getch();
@@ -2679,16 +2780,22 @@ int main() {
                     return 0;
                 }
 
-                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                    SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                }
                 std::cout << g_theme.bgScreen << "\033[J" << std::flush;
-                writeMainPromptAtRow(g_promptRow, "", false);
+                writeMainPromptAtRow(g_promptRowInt, "", false);
                 continue;
             }
             else if (choice == "d" || choice == "D") {
                 while (true) {
                     std::vector<FeedSubscription> subs = loadFeedSubscriptions();
-                    scrollToRow(menuStartRow);
-                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                    scrollToRow(menuStartRowInt);
+                    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+                    CONSOLE_SCREEN_BUFFER_INFO csbi;
+                    if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                        SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                    }
                     std::cout << g_theme.bgScreen << "\033[J\n" << CYAN << "  === RSS FEED SUBSCRIPTIONS (" << subs.size() << ") ===\n" << RESET << g_theme.bgScreen;
 
                     if (currentPageIsFeed && !currentActiveUrl.empty()) {
@@ -2711,8 +2818,7 @@ int main() {
                     }
 
                     std::cout << "\n  " << GREEN << "[0] All Digest, [C] Digest by Category, [RN] Rename Category, # Open Feed, [+] Subscribe, [A] Add URL, d# Unsubscribe, [R] Mark All Read, or Enter > " << RESET << g_theme.bgScreen << std::flush;
-                    std::string feedCmd;
-                    feedCmd = readLineThemed();
+                    std::string feedCmd = readLineThemed();
                     feedCmd.erase(0, feedCmd.find_first_not_of(" \t\r\n"));
                     if (!feedCmd.empty()) feedCmd.erase(feedCmd.find_last_not_of(" \t\r\n") + 1);
 
@@ -2723,8 +2829,7 @@ int main() {
                         if (subs.empty()) {
                             std::cout << "  " << YELLOW << "No feed subscriptions to rename categories for.\n" << RESET << g_theme.bgScreen;
                             std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << g_theme.bgScreen << std::flush;
-                            std::string pauseLine;
-                            pauseLine = readLineThemed();
+                            std::string pauseLine = readLineThemed();
                             continue;
                         }
 
@@ -2744,8 +2849,7 @@ int main() {
                             }
                             std::cout << "  " << GREEN << "Renamed feed category '" << oldCat << "' to '" << newCat << "' (" << count << " feed(s) updated).\n" << RESET << g_theme.bgScreen;
                             std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << g_theme.bgScreen << std::flush;
-                            std::string pauseLine;
-                            pauseLine = readLineThemed();
+                            std::string pauseLine = readLineThemed();
                         }
                         continue;
                     }
@@ -2764,14 +2868,12 @@ int main() {
                         if (targetFeedUrl.empty()) {
                             std::cout << "  " << YELLOW << "No feed detected on this page. Use [A] to enter a feed URL.\n" << RESET << g_theme.bgScreen;
                             std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << g_theme.bgScreen << std::flush;
-                            std::string pauseLine;
-                            pauseLine = readLineThemed();
+                            std::string pauseLine = readLineThemed();
                             continue;
                         }
 
                         std::cout << "  " << CYAN << "Feed Title (Enter for '" << targetFeedTitle << "'): " << RESET << g_theme.bgScreen << std::flush;
-                        std::string customTitle;
-                        customTitle = readLineThemed();
+                        std::string customTitle = readLineThemed();
                         customTitle.erase(0, customTitle.find_first_not_of(" \t\r\n"));
                         if (!customTitle.empty()) customTitle.erase(customTitle.find_last_not_of(" \t\r\n") + 1);
                         if (customTitle.empty()) customTitle = targetFeedTitle;
@@ -2785,23 +2887,19 @@ int main() {
                         saveFeedSubscription(feedCat, customTitle, targetFeedUrl);
                         std::cout << "  " << GREEN << "Subscribed to [" << feedCat << "] " << customTitle << "\n" << RESET << g_theme.bgScreen;
                         std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << g_theme.bgScreen << std::flush;
-                        std::string pauseLine;
-                        pauseLine = readLineThemed();
+                        std::string pauseLine = readLineThemed();
                         continue;
                     }
                     else if (feedCmd == "a" || feedCmd == "A") {
                         std::cout << "  " << CYAN << "Feed URL: " << RESET << g_theme.bgScreen << std::flush;
-                        std::string newFeedUrl;
-                        newFeedUrl = readLineThemed();
-                        newFeedUrl = cleanUrlString(newFeedUrl);
+                        std::string newFeedUrl = cleanUrlString(readLineThemed());
                         if (newFeedUrl.empty()) continue;
                         if (newFeedUrl.find("://") == std::string::npos) {
                             newFeedUrl = "https://" + newFeedUrl;
                         }
 
                         std::cout << "  " << CYAN << "Feed Title (Enter to use URL): " << RESET << g_theme.bgScreen << std::flush;
-                        std::string newFeedTitle;
-                        newFeedTitle = readLineThemed();
+                        std::string newFeedTitle = readLineThemed();
                         newFeedTitle.erase(0, newFeedTitle.find_first_not_of(" \t\r\n"));
                         if (!newFeedTitle.empty()) newFeedTitle.erase(newFeedTitle.find_last_not_of(" \t\r\n") + 1);
                         if (newFeedTitle.empty()) newFeedTitle = newFeedUrl;
@@ -2815,8 +2913,7 @@ int main() {
                         saveFeedSubscription(feedCat, newFeedTitle, newFeedUrl);
                         std::cout << "  " << GREEN << "Subscribed to [" << feedCat << "] " << newFeedTitle << "\n" << RESET << g_theme.bgScreen;
                         std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << g_theme.bgScreen << std::flush;
-                        std::string pauseLine;
-                        pauseLine = readLineThemed();
+                        std::string pauseLine = readLineThemed();
                         continue;
                     }
                     else if (feedCmd.size() > 1 && (feedCmd[0] == 'd' || feedCmd[0] == 'D')) {
@@ -2855,8 +2952,7 @@ int main() {
                             std::cout << "  " << CYAN << "[" << (i + 1) << "] " << YELLOW << cats[i] << "\n" << RESET << g_theme.bgScreen;
                         }
                         std::cout << "  " << GREEN << "Select category # > " << RESET << g_theme.bgScreen << std::flush;
-                        std::string catPick;
-                        catPick = readLineThemed();
+                        std::string catPick = readLineThemed();
                         try {
                             int cIdx = std::stoi(catPick);
                             if (cIdx >= 1 && cIdx <= static_cast<int>(cats.size())) {
@@ -2887,7 +2983,7 @@ int main() {
 
                 if (!nextUrl.empty()) break;
                 renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
-                scrollToRow(menuStartRow);
+                scrollToRow(menuStartRowInt);
                 continue;
             }
             else if (choice == "n" || choice == "N") {
@@ -2907,49 +3003,63 @@ int main() {
             }
             else if (choice[0] == '/' && choice.length() > 1) {
                 std::string term = choice.substr(1);
-                if (!searchInPage(term, menuStartRow)) {
-                    scrollToRow(menuStartRow);
-                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                if (!searchInPage(term, menuStartRowInt)) {
+                    scrollToRow(menuStartRowInt);
+                    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+                    CONSOLE_SCREEN_BUFFER_INFO csbi;
+                    if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                        SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                    }
                     std::cout << YELLOW << "  Not found (or end of page): " << term << "          " << RESET << g_theme.bgScreen << std::flush;
                 }
-                writeMainPromptAtRow(g_promptRow, "", false);
+                writeMainPromptAtRow(g_promptRowInt, "", false);
                 continue;
             }
             else if ((choice == "m" || choice == "M") && !inputUrl.empty() && !isOfflineArticleView && !isVirtualDigestUrl(inputUrl)) {
-                scrollToRow(menuStartRow);
-                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                scrollToRow(menuStartRowInt);
+                HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+                CONSOLE_SCREEN_BUFFER_INFO csbi;
+                if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                    SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                }
                 std::cout << g_theme.bgScreen << "\033[J  " << CYAN << "Bookmark Title (Enter for '" << currentPageTitle << "'): " << RESET << g_theme.bgScreen << std::flush;
-                std::string customTitle;
-                customTitle = readLineThemed();
+                std::string customTitle = readLineThemed();
                 if (customTitle.empty()) customTitle = currentPageTitle;
 
                 std::vector<std::string> existingCats = collectExistingCategories(loadBookmarks());
                 std::string customCat;
                 if (!promptAndConfirmCategory(existingCats, customCat)) {
-                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                    if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                        SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                    }
                     std::cout << g_theme.bgScreen << "\033[J" << std::flush;
-                    writeMainPromptAtRow(g_promptRow, "", false);
+                    writeMainPromptAtRow(g_promptRowInt, "", false);
                     continue;
                 }
 
                 saveBookmark(customCat, customTitle, inputUrl);
-                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                    SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                }
                 std::cout << g_theme.bgScreen << "\033[J  " << GREEN << "Saved bookmark [" << customCat << "] " << customTitle << RESET << g_theme.bgScreen << std::flush;
-                writeMainPromptAtRow(g_promptRow, "", false);
+                writeMainPromptAtRow(g_promptRowInt, "", false);
                 continue;
             }
             else if (choice == "k" || choice == "K") {
                 while (true) {
                     std::vector<BookmarkItem> bookmarks = loadBookmarks();
-                    scrollToRow(menuStartRow);
-                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                    scrollToRow(menuStartRowInt);
+                    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+                    CONSOLE_SCREEN_BUFFER_INFO csbi;
+                    if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                        SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                    }
                     std::cout << g_theme.bgScreen << "\033[J\n" << CYAN << "  === BOOKMARK CATEGORIES ===\n" << RESET << g_theme.bgScreen;
 
                     if (bookmarks.empty()) {
                         std::cout << GRAY << "  No bookmarks saved yet.\n" << RESET << g_theme.bgScreen
                             << "\n  " << GREEN << "Press Enter to close > " << RESET << g_theme.bgScreen << std::flush;
-                        std::string dummy;
-                        dummy = readLineThemed();
+                        std::string dummy = readLineThemed();
                         break;
                     }
 
@@ -2968,8 +3078,7 @@ int main() {
                         << GRAY << " (" << bookmarks.size() << ")\n" << RESET << g_theme.bgScreen;
 
                     std::cout << "\n  " << GREEN << "Select category #, [RN] Rename Category (or Enter to close) > " << RESET << g_theme.bgScreen << std::flush;
-                    std::string catChoice;
-                    catChoice = readLineThemed();
+                    std::string catChoice = readLineThemed();
                     catChoice.erase(0, catChoice.find_first_not_of(" \t\r\n"));
                     if (!catChoice.empty()) catChoice.erase(catChoice.find_last_not_of(" \t\r\n") + 1);
                     if (catChoice.empty()) break;
@@ -2981,8 +3090,7 @@ int main() {
                             rewriteBookmarks(bookmarks);
                             std::cout << "  " << GREEN << "Renamed '" << oldCat << "' to '" << newCat << "' (" << count << " bookmark(s) updated).\n" << RESET << g_theme.bgScreen;
                             std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << g_theme.bgScreen << std::flush;
-                            std::string pauseLine;
-                            pauseLine = readLineThemed();
+                            std::string pauseLine = readLineThemed();
                         }
                         continue;
                     }
@@ -3000,7 +3108,9 @@ int main() {
                             }
                         }
 
-                        SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                        if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                            SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                        }
                         std::cout << g_theme.bgScreen << "\033[J\n" << CYAN << "  === BOOKMARKS: " << YELLOW << selectedCat << CYAN << " ===\n" << RESET << g_theme.bgScreen;
 
                         for (size_t i = 0; i < matchingIndices.size(); ++i) {
@@ -3010,8 +3120,7 @@ int main() {
                         }
 
                         std::cout << "\n  " << GREEN << "Enter # to open, d# to delete, [B] Back, or Enter to close > " << RESET << g_theme.bgScreen << std::flush;
-                        std::string bmCmd;
-                        bmCmd = readLineThemed();
+                        std::string bmCmd = readLineThemed();
                         bmCmd.erase(0, bmCmd.find_first_not_of(" \t\r\n"));
                         if (!bmCmd.empty()) bmCmd.erase(bmCmd.find_last_not_of(" \t\r\n") + 1);
 
@@ -3046,41 +3155,52 @@ int main() {
 
                 if (!nextUrl.empty()) break;
                 renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
-                scrollToRow(menuStartRow);
+                scrollToRow(menuStartRowInt);
                 continue;
             }
             else if ((choice == "s" || choice == "S") && !currentPageContent.empty()) {
-                scrollToRow(menuStartRow);
-                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                scrollToRow(menuStartRowInt);
+                HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+                CONSOLE_SCREEN_BUFFER_INFO csbi;
+                if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                    SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                }
                 std::cout << g_theme.bgScreen << "\033[J" << std::flush;
 
                 std::vector<std::string> existingCats = collectExistingCategories(loadSavedArticles());
                 std::string artCat;
                 if (!promptAndConfirmCategory(existingCats, artCat)) {
-                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                    if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                        SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                    }
                     std::cout << g_theme.bgScreen << "\033[J" << std::flush;
-                    writeMainPromptAtRow(g_promptRow, "", false);
+                    writeMainPromptAtRow(g_promptRowInt, "", false);
                     continue;
                 }
 
                 saveArticleToFile(artCat, currentPageTitle, isVirtualDigestUrl(inputUrl) ? "" : inputUrl, currentPageContent);
-                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                    SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                }
                 std::cout << g_theme.bgScreen << "\033[J  " << GREEN << "Saved article [" << artCat << "] " << currentPageTitle << RESET << g_theme.bgScreen << std::flush;
-                writeMainPromptAtRow(g_promptRow, "", false);
+                writeMainPromptAtRow(g_promptRowInt, "", false);
                 continue;
             }
             else if (choice == "r" || choice == "R") {
                 while (true) {
                     std::vector<SavedArticle> articles = loadSavedArticles();
-                    scrollToRow(menuStartRow);
-                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                    scrollToRow(menuStartRowInt);
+                    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+                    CONSOLE_SCREEN_BUFFER_INFO csbi;
+                    if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                        SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                    }
                     std::cout << g_theme.bgScreen << "\033[J\n" << CYAN << "  === SAVED ARTICLE CATEGORIES ===\n" << RESET << g_theme.bgScreen;
 
                     if (articles.empty()) {
                         std::cout << GRAY << "  No saved articles found.\n" << RESET << g_theme.bgScreen
                             << "\n  " << GREEN << "Press Enter to close > " << RESET << g_theme.bgScreen << std::flush;
-                        std::string dummy;
-                        dummy = readLineThemed();
+                        std::string dummy = readLineThemed();
                         break;
                     }
 
@@ -3107,8 +3227,7 @@ int main() {
                         << GRAY << " (" << articles.size() << ")\n" << RESET << g_theme.bgScreen;
 
                     std::cout << "\n  " << GREEN << "Select category #, [RN] Rename Category (or Enter to close) > " << RESET << g_theme.bgScreen << std::flush;
-                    std::string catChoice;
-                    catChoice = readLineThemed();
+                    std::string catChoice = readLineThemed();
                     catChoice.erase(0, catChoice.find_first_not_of(" \t\r\n"));
                     if (!catChoice.empty()) catChoice.erase(catChoice.find_last_not_of(" \t\r\n") + 1);
                     if (catChoice.empty()) break;
@@ -3120,8 +3239,7 @@ int main() {
                             rewriteSavedArticles(articles);
                             std::cout << "  " << GREEN << "Renamed '" << oldCat << "' to '" << newCat << "' (" << count << " article(s) updated).\n" << RESET << g_theme.bgScreen;
                             std::cout << "  " << GREEN << "Press Enter to continue > " << RESET << g_theme.bgScreen << std::flush;
-                            std::string pauseLine;
-                            pauseLine = readLineThemed();
+                            std::string pauseLine = readLineThemed();
                         }
                         continue;
                     }
@@ -3139,7 +3257,9 @@ int main() {
                             }
                         }
 
-                        SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                        if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                            SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                        }
                         std::cout << g_theme.bgScreen << "\033[J\n" << CYAN << "  === ARTICLES: " << YELLOW << selectedCat << CYAN << " ===\n" << RESET << g_theme.bgScreen;
 
                         for (size_t i = 0; i < matchingIndices.size(); ++i) {
@@ -3154,8 +3274,7 @@ int main() {
                         }
 
                         std::cout << "\n  " << GREEN << "Enter # to read, e# to export .txt, d# to delete, [B] Back, or Enter to close > " << RESET << g_theme.bgScreen << std::flush;
-                        std::string artCmd;
-                        artCmd = readLineThemed();
+                        std::string artCmd = readLineThemed();
                         artCmd.erase(0, artCmd.find_first_not_of(" \t\r\n"));
                         if (!artCmd.empty()) artCmd.erase(artCmd.find_last_not_of(" \t\r\n") + 1);
 
@@ -3209,7 +3328,8 @@ int main() {
                                 isOfflineArticleView = true;
 
                                 printBrowserHeader(inputUrl.empty() ? "Offline Saved Article" : inputUrl, false);
-                                articleStartRow = static_cast<SHORT>(recordedLines.size() - 1);
+                                articleStartRowInt = std::max<int>(0, static_cast<int>(recordedLines.size()) - 1);
+                                syncRowShortsFromInts();
                                 std::cout << CYAN << BOLD << currentPageTitle << RESET << g_theme.bgScreen << "\n";
                                 printFestiveRule(std::min<size_t>(90, currentPageTitle.length()));
                                 std::cout << "\n";
@@ -3224,11 +3344,12 @@ int main() {
                                 }
 
                                 std::cout << "\n";
-                                menuStartRow = static_cast<SHORT>(std::max<size_t>(0, recordedLines.size() - 1));
+                                menuStartRowInt = std::max<int>(0, static_cast<int>(recordedLines.size()) - 1);
+                                syncRowShortsFromInts();
                                 linkPage = 0;
                                 expandAllLinks = false;
                                 renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
-                                scrollToRow(articleStartRow);
+                                scrollToRow(articleStartRowInt);
                                 goto skip_menu_redraw;
                             }
                         }
@@ -3238,15 +3359,19 @@ int main() {
                 }
 
                 renderNavigationMenu(pageLinks, linkPage, expandAllLinks, history, historyIndex, readerMode, true);
-                scrollToRow(menuStartRow);
+                scrollToRow(menuStartRowInt);
             skip_menu_redraw:;
                 continue;
             }
             else if ((choice == "w" || choice == "W") && !currentPageContent.empty()) {
                 printArticleWithDialog(currentPageTitle, inputUrl, currentPageContent);
-                SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+                CONSOLE_SCREEN_BUFFER_INFO csbi;
+                if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                    SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                }
                 std::cout << g_theme.bgScreen << "\033[J" << std::flush;
-                writeMainPromptAtRow(g_promptRow, "", false);
+                writeMainPromptAtRow(g_promptRowInt, "", false);
                 continue;
             }
             else {
@@ -3256,8 +3381,12 @@ int main() {
                         std::string selectedTitle = pageLinks[idx - 1].title;
                         std::string selectedUrl = cleanUrlString(pageLinks[idx - 1].url);
 
-                        scrollToRow(menuStartRow);
-                        SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                        scrollToRow(menuStartRowInt);
+                        HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+                        CONSOLE_SCREEN_BUFFER_INFO csbi;
+                        if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                            SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                        }
 
                         std::cout << g_theme.bgScreen << "\033[J  " << CYAN << "Navigate to: " << WHITE << BOLD << selectedTitle << RESET << g_theme.bgScreen
                             << "\n  " << GRAY << selectedUrl << RESET << g_theme.bgScreen
@@ -3270,21 +3399,31 @@ int main() {
                             break;
                         }
                         else {
-                            SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                            if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                                SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                            }
                             std::cout << g_theme.bgScreen << "\033[J" << std::flush;
-                            writeMainPromptAtRow(g_promptRow, "", false);
+                            writeMainPromptAtRow(g_promptRowInt, "", false);
                         }
                     }
                     else {
-                        SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                        HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+                        CONSOLE_SCREEN_BUFFER_INFO csbi;
+                        if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                            SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                        }
                         std::cout << g_theme.bgScreen << "\033[J" << YELLOW << "  Invalid selection." << RESET << g_theme.bgScreen << std::flush;
-                        writeMainPromptAtRow(g_promptRow, "", false);
+                        writeMainPromptAtRow(g_promptRowInt, "", false);
                     }
                 }
                 catch (...) {
-                    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), { 0, static_cast<SHORT>(g_promptRow + 1) });
+                    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+                    CONSOLE_SCREEN_BUFFER_INFO csbi;
+                    if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &csbi)) {
+                        SetConsoleCursorPosition(hOut, { 0, clampToBufferRow(g_promptRowInt + 1, csbi) });
+                    }
                     std::cout << g_theme.bgScreen << "\033[J" << YELLOW << "  Invalid input." << RESET << g_theme.bgScreen << std::flush;
-                    writeMainPromptAtRow(g_promptRow, "", false);
+                    writeMainPromptAtRow(g_promptRowInt, "", false);
                 }
             }
         }
